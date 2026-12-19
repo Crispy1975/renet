@@ -22,7 +22,16 @@ impl SliceConstructor {
         }
     }
 
-    pub fn process_slice(&mut self, slice_index: usize, bytes: &[u8]) -> Result<Option<Bytes>, ChannelError> {
+    pub fn process_slice(&mut self, slice_index: usize, num_slices: usize, bytes: &[u8]) -> Result<Option<Bytes>, ChannelError> {
+        if num_slices != self.num_slices {
+            log::error!(
+                "Invalid num_slices for SliceMessage, got {}, expected {}.",
+                num_slices,
+                self.num_slices
+            );
+            return Err(ChannelError::InvalidSliceMessage);
+        }
+
         if slice_index >= self.num_slices {
             log::error!(
                 "Invalid slice_index for SliceMessage, got {}, expected less than {}.",
@@ -90,7 +99,7 @@ mod tests {
     #[test]
     fn slice_index_above_num_slices() {
         let mut slice_constructor = SliceConstructor::new(0, 2);
-        let result = slice_constructor.process_slice(2, &[0; SLICE_SIZE]);
+        let result = slice_constructor.process_slice(2, 2, &[0; SLICE_SIZE]);
         assert_eq!(result, Err(ChannelError::InvalidSliceMessage));
     }
 }

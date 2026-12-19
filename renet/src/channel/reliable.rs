@@ -337,7 +337,7 @@ impl ReceiveChannelReliable {
             .entry(slice.message_id)
             .or_insert_with(|| SliceConstructor::new(slice.message_id, slice.num_slices));
 
-        if let Some(message) = slice_constructor.process_slice(slice.slice_index, &slice.payload)? {
+        if let Some(message) = slice_constructor.process_slice(slice.slice_index, slice.num_slices, &slice.payload)? {
             // Memory usage is re-added with the exactly message size
             self.memory_usage_bytes -= slice.num_slices * SLICE_SIZE;
             self.process_message(message, slice.message_id)?;
@@ -548,6 +548,28 @@ mod tests {
 
         let packets = send.get_packets_to_send(&mut sequence, &mut available_bytes, current_time);
         assert!(packets.is_empty());
+    }
+
+    #[test]
+    fn slices_with_different_num_slices() {
+        let max_memory: usize = 10000;
+        let mut recv = ReceiveChannelReliable::new(max_memory, true);
+
+        let first_slice = Slice {
+            message_id: 0,
+            slice_index: 0,
+            num_slices: 2,
+            payload: vec![5; SLICE_SIZE].into(),
+        };
+        recv.process_slice(first_slice).unwrap();
+
+        let last_slice = Slice {
+            message_id: 0,
+            slice_index: 1,
+            num_slices: 3,
+            payload: vec![5; 1].into(),
+        };
+        assert_eq!(recv.process_slice(last_slice), Err(ChannelError::InvalidSliceMessage));
     }
 
     #[test]
