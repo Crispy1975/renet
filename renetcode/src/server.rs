@@ -467,6 +467,15 @@ impl NetcodeServer {
                     token_sequence,
                 } => {
                     let challenge_token = ChallengeToken::decode(token_data, token_sequence, &self.challenge_key)?;
+                    if challenge_token.client_id != pending.client_id {
+                        log::debug!(
+                            "Ignored connection response for Client {}, challenge token is for Client {}.",
+                            pending.client_id,
+                            challenge_token.client_id
+                        );
+                        return Ok(ServerResult::None);
+                    }
+
                     let mut pending = self.pending_clients.remove(&addr).unwrap();
                     if find_client_slot_by_id(&self.clients, challenge_token.client_id).is_some() {
                         log::debug!(
@@ -833,6 +842,67 @@ mod tests {
         }
 
         assert!(!server.is_client_connected(client_id));
+    }
+
+    #[test]
+    fn connection_response_with_challenge_token_of_other_client() {
+        let mut server = new_server();
+        let server_addresses: Vec<SocketAddr> = server.addresses();
+        let client_addr: SocketAddr = "127.0.0.1:3000".parse().unwrap();
+        let generate_connect_token = |client_id: u64, user_data: [u8; NETCODE_USER_DATA_BYTES]| {
+            ConnectToken::generate(
+                Duration::ZERO,
+                TEST_PROTOCOL_ID,
+                3,
+                client_id,
+                5,
+                server_addresses.clone(),
+                Some(&user_data),
+                TEST_KEY,
+            )
+            .unwrap()
+        };
+        let connect_token = generate_connect_token(4, [1; NETCODE_USER_DATA_BYTES]);
+        let other_connect_token = generate_connect_token(5, [2; NETCODE_USER_DATA_BYTES]);
+
+        // Both clients send a connection request from the same address
+        let client_auth = ClientAuthentication::Secure {
+            connect_token: connect_token.clone(),
+        };
+        let mut client = NetcodeClient::new(Duration::ZERO, client_auth).unwrap();
+        let (client_packet, _) = client.update(Duration::ZERO).unwrap();
+        let result = server.process_packet(client_addr, client_packet);
+        assert!(matches!(result, ServerResult::PacketToSend { .. }));
+
+        let client_auth = ClientAuthentication::Secure {
+            connect_token: other_connect_token.clone(),
+        };
+        let mut other_client = NetcodeClient::new(Duration::ZERO, client_auth).unwrap();
+        let (client_packet, _) = other_client.update(Duration::ZERO).unwrap();
+        let ServerResult::PacketToSend { payload, .. } = server.process_packet(client_addr, client_packet) else {
+            unreachable!();
+        };
+        let (_, packet) = Packet::decode(payload, TEST_PROTOCOL_ID, Some(&other_connect_token.server_to_client_key), None).unwrap();
+        let Packet::Challenge {
+            token_data,
+            token_sequence,
+        } = packet
+        else {
+            unreachable!();
+        };
+
+        // The client answers with the other client's challenge token
+        let mut buffer = [0u8; NETCODE_MAX_PACKET_BYTES];
+        let packet = Packet::Response {
+            token_data,
+            token_sequence,
+        };
+        let len = packet
+            .encode(&mut buffer, TEST_PROTOCOL_ID, Some((0, &connect_token.client_to_server_key)))
+            .unwrap();
+        let result = server.process_packet(client_addr, &mut buffer[..len]);
+        assert_eq!(result, ServerResult::None);
+        assert!(!server.is_client_connected(connect_token.client_id));
     }
 
     #[test]
