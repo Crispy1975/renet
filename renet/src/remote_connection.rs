@@ -646,6 +646,7 @@ impl RenetClient {
                 // New sequence is before this range and not extensible to it
                 // Add new range to the left
                 self.pending_acks.insert(index, sequence..sequence + 1);
+                self.limit_pending_acks();
                 return;
             }
         }
@@ -653,7 +654,10 @@ impl RenetClient {
         // New sequence was not before or adjacent to any range
         // Add new range with only this sequence at the end
         self.pending_acks.push(sequence..sequence + 1);
+        self.limit_pending_acks();
+    }
 
+    fn limit_pending_acks(&mut self) {
         // Limit to 64 pending ranges
         if self.pending_acks.len() > 64 {
             self.pending_acks.remove(0);
@@ -723,6 +727,16 @@ mod tests {
 
         connection.add_pending_ack(6);
         assert_eq!(connection.pending_acks, vec![0..8]);
+    }
+
+    #[test]
+    fn pending_acks_limit_out_of_order() {
+        let mut connection = RenetClient::new(ConnectionConfig::default());
+        for i in (0..200).rev() {
+            connection.add_pending_ack(i * 2);
+        }
+
+        assert_eq!(connection.pending_acks.len(), 64);
     }
 
     #[test]
