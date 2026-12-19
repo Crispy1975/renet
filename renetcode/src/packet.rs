@@ -277,6 +277,10 @@ impl<'a> Packet<'a> {
                 (sequence, additional_data, src.position() as usize)
             };
 
+            if buffer.len() < read_pos + NETCODE_MAC_BYTES {
+                return Err(NetcodeError::PacketTooSmall);
+            }
+
             if let Some(ref replay_protection) = replay_protection {
                 if packet_type.apply_replay_protection() && replay_protection.already_received(sequence) {
                     return Err(NetcodeError::DuplicatedSequence);
@@ -371,6 +375,10 @@ fn write_sequence(out: &mut impl io::Write, seq: u64) -> Result<usize, io::Error
 }
 
 fn read_sequence(source: &mut impl io::Read, len: usize) -> Result<u64, io::Error> {
+    if len > 8 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "sequence is longer than 8 bytes"));
+    }
+
     let mut seq_scratch = [0; 8];
     source.read_exact(&mut seq_scratch[0..len])?;
     Ok(u64::from_le_bytes(seq_scratch))
@@ -486,6 +494,37 @@ mod tests {
             _ => unreachable!(),
         }
         assert_eq!(packet, d_packet);
+    }
+
+    #[test]
+    fn decode_sequence_longer_than_8_bytes() {
+        let mut buffer = [0u8; 64];
+        buffer[0] = Packet::Disconnect.id() | (9 << 4);
+        let key = b"an example very very secret key."; // 32-bytes
+        let mut replay_protection = ReplayProtection::new();
+        let result = Packet::decode(&mut buffer, 12, Some(key), Some(&mut replay_protection));
+        assert!(matches!(result, Err(NetcodeError::IoError(_))));
+    }
+
+    #[test]
+    fn decode_packet_too_small_for_sequence_and_mac() {
+        let mut buffer = [0u8; 2 + NETCODE_MAC_BYTES];
+        buffer[0] = Packet::Disconnect.id() | (8 << 4);
+        let key = b"an example very very secret key."; // 32-bytes
+        let mut replay_protection = ReplayProtection::new();
+        let result = Packet::decode(&mut buffer, 12, Some(key), Some(&mut replay_protection));
+        assert!(matches!(result, Err(NetcodeError::PacketTooSmall)));
+    }
+
+    #[test]
+    fn decode_highest_sequence() {
+        let mut buffer = [0u8; 1 + 8 + NETCODE_MAC_BYTES];
+        buffer[0] = Packet::Disconnect.id() | (8 << 4);
+        buffer[1..9].copy_from_slice(&u64::MAX.to_le_bytes());
+        let key = b"an example very very secret key."; // 32-bytes
+        let mut replay_protection = ReplayProtection::new();
+        let result = Packet::decode(&mut buffer, 12, Some(key), Some(&mut replay_protection));
+        assert!(matches!(result, Err(NetcodeError::CryptoError)));
     }
 
     #[test]
