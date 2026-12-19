@@ -6,6 +6,10 @@ use std::time::Duration;
 
 pub(crate) use slice_constructor::SliceConstructor;
 
+// Memory counted for each received message besides its payload,
+// so many small messages can't hold more memory than the channel allows.
+const MESSAGE_OVERHEAD_BYTES: usize = 128;
+
 /// Delivery guarantee of a channel
 #[derive(Debug, Clone)]
 pub enum SendType {
@@ -31,6 +35,7 @@ pub struct ChannelConfig {
     /// Maximum number of bytes that the channel may hold without acknowledgement of messages before becoming full.
     /// Unreliable channels will drop new messages when this value is reached.
     /// Reliable channels will cause a disconnect when this value is reached.
+    /// Each received message also counts a fixed overhead besides its payload.
     pub max_memory_usage_bytes: usize,
     /// Delivery guarantee of the channel.
     pub send_type: SendType,

@@ -5,7 +5,7 @@ use std::{
 
 use bytes::Bytes;
 
-use super::SliceConstructor;
+use super::{SliceConstructor, MESSAGE_OVERHEAD_BYTES};
 use crate::{
     error::ChannelError,
     packet::{Packet, Slice, SLICE_SIZE},
@@ -287,10 +287,11 @@ impl ReceiveChannelReliable {
         match &mut self.reliable_order {
             ReliableOrder::Ordered => {
                 if let btree_map::Entry::Vacant(entry) = self.messages.entry(message_id) {
-                    if self.memory_usage_bytes + message.len() > self.max_memory_usage_bytes {
+                    let message_size = message.len() + MESSAGE_OVERHEAD_BYTES;
+                    if self.memory_usage_bytes + message_size > self.max_memory_usage_bytes {
                         return Err(ChannelError::ReliableChannelMaxMemoryReached);
                     }
-                    self.memory_usage_bytes += message.len();
+                    self.memory_usage_bytes += message_size;
 
                     entry.insert(message);
                 }
@@ -304,10 +305,11 @@ impl ReceiveChannelReliable {
                 }
 
                 if !received_messages.contains(&message_id) {
-                    if self.memory_usage_bytes + message.len() > self.max_memory_usage_bytes {
+                    let message_size = message.len() + MESSAGE_OVERHEAD_BYTES;
+                    if self.memory_usage_bytes + message_size > self.max_memory_usage_bytes {
                         return Err(ChannelError::ReliableChannelMaxMemoryReached);
                     }
-                    self.memory_usage_bytes += message.len();
+                    self.memory_usage_bytes += message_size;
 
                     received_messages.insert(message_id);
                     self.messages.insert(message_id, message);
@@ -353,7 +355,7 @@ impl ReceiveChannelReliable {
                 let message = self.messages.remove(&self.oldest_pending_message_id)?;
 
                 self.oldest_pending_message_id += 1;
-                self.memory_usage_bytes -= message.len();
+                self.memory_usage_bytes -= message.len() + MESSAGE_OVERHEAD_BYTES;
                 Some(message)
             }
             ReliableOrder::Unordered { received_messages, .. } => {
@@ -365,6 +367,8 @@ impl ReceiveChannelReliable {
                     while received_messages.contains(&self.oldest_pending_message_id) {
                         received_messages.remove(&self.oldest_pending_message_id);
                         self.oldest_pending_message_id += 1;
+                        // A message's id outlives the message, so its overhead is freed with the id
+                        self.memory_usage_bytes -= MESSAGE_OVERHEAD_BYTES;
                     }
                 }
 
@@ -608,6 +612,30 @@ mod tests {
             unreachable!()
         };
         assert_eq!(send_err, ChannelError::ReliableChannelMaxMemoryReached);
+    }
+
+    #[test]
+    fn max_memory_empty_messages() {
+        let max_memory: usize = 10000;
+        let mut recv = ReceiveChannelReliable::new(max_memory, true);
+
+        // Message 0 is missing, so every message after it stays in the channel
+        let result = (1..=max_memory as u64).try_for_each(|message_id| recv.process_message(Bytes::new(), message_id));
+        assert_eq!(result, Err(ChannelError::ReliableChannelMaxMemoryReached));
+    }
+
+    #[test]
+    fn max_memory_unordered_received_ids() {
+        let max_memory: usize = 10000;
+        let mut recv = ReceiveChannelReliable::new(max_memory, false);
+
+        // Message 0 is missing, so the id of every message after it is kept after the message is received
+        let result = (1..=max_memory as u64).try_for_each(|message_id| {
+            recv.process_message(vec![5].into(), message_id)?;
+            recv.receive_message().unwrap();
+            Ok(())
+        });
+        assert_eq!(result, Err(ChannelError::ReliableChannelMaxMemoryReached));
     }
 
     #[test]

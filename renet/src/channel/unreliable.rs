@@ -6,7 +6,7 @@ use std::{
 use bytes::Bytes;
 
 use crate::{
-    channel::SliceConstructor,
+    channel::{SliceConstructor, MESSAGE_OVERHEAD_BYTES},
     error::ChannelError,
     packet::{Packet, Slice, SLICE_SIZE},
 };
@@ -150,7 +150,8 @@ impl ReceiveChannelUnreliable {
     }
 
     pub fn process_message(&mut self, message: Bytes) {
-        if self.memory_usage_bytes + message.len() > self.max_memory_usage_bytes {
+        let message_size = message.len() + MESSAGE_OVERHEAD_BYTES;
+        if self.memory_usage_bytes + message_size > self.max_memory_usage_bytes {
             log::warn!(
                 "dropped unreliable message received because channel {} is memory limited",
                 self.channel_id
@@ -158,7 +159,7 @@ impl ReceiveChannelUnreliable {
             return;
         }
 
-        self.memory_usage_bytes += message.len();
+        self.memory_usage_bytes += message_size;
         self.messages.push_back(message);
     }
 
@@ -185,7 +186,7 @@ impl ReceiveChannelUnreliable {
             self.slices.remove(&slice.message_id);
             self.slices_last_received.remove(&slice.message_id);
             self.memory_usage_bytes -= slice.num_slices * SLICE_SIZE;
-            self.memory_usage_bytes += message.len();
+            self.memory_usage_bytes += message.len() + MESSAGE_OVERHEAD_BYTES;
             self.messages.push_back(message);
         } else {
             self.slices_last_received.insert(slice.message_id, current_time);
@@ -216,7 +217,7 @@ impl ReceiveChannelUnreliable {
 
     pub fn receive_message(&mut self) -> Option<Bytes> {
         if let Some(message) = self.messages.pop_front() {
-            self.memory_usage_bytes -= message.len();
+            self.memory_usage_bytes -= message.len() + MESSAGE_OVERHEAD_BYTES;
             return Some(message);
         };
 
@@ -347,6 +348,19 @@ mod tests {
 
         // The processed message was dropped because there was no memory available
         assert!(recv.receive_message().is_none());
+    }
+
+    #[test]
+    fn max_memory_empty_messages() {
+        let max_memory: usize = 10000;
+        let mut recv = ReceiveChannelUnreliable::new(0, max_memory);
+
+        for _ in 0..max_memory {
+            recv.process_message(Bytes::new());
+        }
+
+        let received = std::iter::from_fn(|| recv.receive_message()).count();
+        assert!(received < max_memory);
     }
 
     #[test]
