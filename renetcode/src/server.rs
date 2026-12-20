@@ -148,7 +148,8 @@ impl NetcodeServer {
             connect_key,
             max_clients: config.max_clients,
             challenge_sequence: 0,
-            global_sequence: 0,
+            // Handshake packets share a client's key with its connection, whose sequences count up from 0
+            global_sequence: 1 << 63,
             challenge_key,
             public_addresses: config.public_addresses,
             current_time: config.current_time,
@@ -783,6 +784,7 @@ fn find_client_mut_by_addr(clients: &mut [Option<Connection>], addr: SocketAddr)
 mod tests {
     use crate::{
         client::NetcodeClient,
+        packet::PacketType,
         random_packets::{encrypted_packet, unauthenticated_packet, RANDOM_PACKETS},
         token::ConnectToken,
         ClientAuthentication,
@@ -1029,6 +1031,76 @@ mod tests {
         let result = server.process_packet(client_addr, &mut handshake.response);
         assert_eq!(result, ServerResult::None);
         assert!(!server.is_client_connected(CLIENT_ID));
+    }
+
+    struct TestClient {
+        addr: SocketAddr,
+        server_to_client_key: [u8; NETCODE_KEY_BYTES],
+        client: NetcodeClient,
+    }
+
+    fn send_next_packet(server: &mut NetcodeServer, test_client: &mut TestClient) -> (PacketType, u64) {
+        let (packet, _) = test_client.client.update(Duration::ZERO).unwrap();
+        let mut answer = match server.process_packet(test_client.addr, packet) {
+            ServerResult::PacketToSend { payload, .. } | ServerResult::ClientConnected { payload, .. } => payload.to_vec(),
+            result => panic!("no answer: {result:?}"),
+        };
+        test_client.client.process_packet(&mut answer.clone());
+        let (sequence, packet) = Packet::decode(&mut answer, TEST_PROTOCOL_ID, Some(&test_client.server_to_client_key), None).unwrap();
+        (packet.packet_type(), sequence)
+    }
+
+    #[test]
+    fn handshake_packets_use_sequences_no_connection_reaches() {
+        let first_sequence_no_connection_reaches = 1 << 63;
+        let mut server = NetcodeServer::new(ServerConfig {
+            current_time: Duration::ZERO,
+            max_clients: 1,
+            protocol_id: TEST_PROTOCOL_ID,
+            public_addresses: vec!["127.0.0.1:5000".parse().unwrap()],
+            authentication: ServerAuthentication::Secure { private_key: *TEST_KEY },
+        });
+        let server_addresses = server.addresses();
+        let new_client = |client_id: u16| {
+            let connect_token = ConnectToken::generate(
+                Duration::ZERO,
+                TEST_PROTOCOL_ID,
+                30,
+                client_id.into(),
+                TIMEOUT_SECONDS,
+                server_addresses.clone(),
+                None,
+                TEST_KEY,
+            )
+            .unwrap();
+            TestClient {
+                addr: SocketAddr::from(([127, 0, 0, 1], 3000 + client_id)),
+                server_to_client_key: connect_token.server_to_client_key,
+                client: NetcodeClient::new(Duration::ZERO, ClientAuthentication::Secure { connect_token }).unwrap(),
+            }
+        };
+        let (mut first, mut second, mut third) = (new_client(1), new_client(2), new_client(3));
+
+        let first_challenge = send_next_packet(&mut server, &mut first);
+        let second_challenge = send_next_packet(&mut server, &mut second);
+        let first_keep_alive = send_next_packet(&mut server, &mut first);
+        let denied_when_filled = send_next_packet(&mut server, &mut second);
+        let denied_when_full = send_next_packet(&mut server, &mut third);
+
+        assert!(matches!(first_keep_alive, (PacketType::KeepAlive, 0)));
+        let handshake_packets = [first_challenge, second_challenge, denied_when_filled, denied_when_full];
+        assert!(matches!(
+            handshake_packets.each_ref().map(|(packet_type, _)| packet_type),
+            [
+                PacketType::Challenge,
+                PacketType::Challenge,
+                PacketType::ConnectionDenied,
+                PacketType::ConnectionDenied
+            ]
+        ));
+        for (_, sequence) in handshake_packets {
+            assert!(sequence >= first_sequence_no_connection_reaches);
+        }
     }
 
     #[test]
