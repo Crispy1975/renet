@@ -718,4 +718,33 @@ mod tests {
             assert!(len < 1300);
         }
     }
+
+    #[test]
+    fn received_messages_free_all_their_memory() {
+        let mut recv = ReceiveChannelReliable::new(10_000, true);
+        for message_id in 0..100 {
+            recv.process_message(vec![0; 10].into(), message_id * 2).unwrap();
+            for slice_index in 0..2 {
+                let slice = Slice {
+                    message_id: message_id * 2 + 1,
+                    slice_index,
+                    num_slices: 2,
+                    payload: vec![0; SLICE_SIZE].into(),
+                };
+                recv.process_slice(slice).unwrap();
+            }
+            assert!(recv.receive_message().is_some());
+            assert!(recv.receive_message().is_some());
+        }
+        assert_eq!(recv.memory_usage_bytes, 0);
+    }
+
+    #[test]
+    fn a_held_message_still_counts_after_another_is_received() {
+        let mut recv = ReceiveChannelReliable::new(10_000, true);
+        recv.process_message(vec![0; 10].into(), 2).unwrap();
+        recv.process_message(vec![0; 10].into(), 0).unwrap();
+        assert!(recv.receive_message().is_some());
+        assert_eq!(recv.memory_usage_bytes, 10 + MESSAGE_OVERHEAD_BYTES);
+    }
 }

@@ -444,4 +444,25 @@ mod tests {
             assert!(len < 1300);
         }
     }
+
+    #[test]
+    fn received_and_discarded_messages_free_all_their_memory() {
+        let mut recv = ReceiveChannelUnreliable::new(0, 10_000);
+        for message_id in 0..100 {
+            recv.process_message(vec![0; 10].into());
+            assert!(recv.receive_message().is_some());
+            let slice = |slice_index| Slice {
+                message_id,
+                slice_index,
+                num_slices: 2,
+                payload: vec![0; SLICE_SIZE].into(),
+            };
+            recv.process_slice(slice(0), Duration::ZERO).unwrap();
+            recv.process_slice(slice(1), Duration::ZERO).unwrap();
+            assert!(recv.receive_message().is_some());
+            recv.process_slice(slice(0), Duration::ZERO).unwrap();
+            recv.discard_incomplete_old_slices(Duration::from_secs(3));
+        }
+        assert_eq!(recv.memory_usage_bytes, 0);
+    }
 }
