@@ -5,7 +5,7 @@ use std::{
 
 use bytes::Bytes;
 
-use super::{SliceConstructor, MESSAGE_OVERHEAD_BYTES};
+use super::{sliced_message_memory, SliceConstructor, MESSAGE_OVERHEAD_BYTES};
 use crate::{
     error::ChannelError,
     packet::{Packet, Slice, SLICE_SIZE},
@@ -327,7 +327,7 @@ impl ReceiveChannelReliable {
         }
 
         if !self.slices.contains_key(&slice.message_id) {
-            let message_len = slice.num_slices * SLICE_SIZE;
+            let message_len = sliced_message_memory(slice.num_slices);
             if self.memory_usage_bytes + message_len > self.max_memory_usage_bytes {
                 return Err(ChannelError::ReliableChannelMaxMemoryReached);
             }
@@ -341,7 +341,7 @@ impl ReceiveChannelReliable {
 
         if let Some(message) = slice_constructor.process_slice(slice.slice_index, slice.num_slices, &slice.payload)? {
             // Memory usage is re-added with the exactly message size
-            self.memory_usage_bytes -= slice.num_slices * SLICE_SIZE;
+            self.memory_usage_bytes -= sliced_message_memory(slice.num_slices);
             self.process_message(message, slice.message_id)?;
             self.slices.remove(&slice.message_id);
         }
@@ -612,6 +612,18 @@ mod tests {
             unreachable!()
         };
         assert_eq!(send_err, ChannelError::ReliableChannelMaxMemoryReached);
+    }
+
+    #[test]
+    fn max_memory_sliced_message() {
+        let mut recv = ReceiveChannelReliable::new(SLICE_SIZE * 2, true);
+        let first_slice = Slice {
+            message_id: 0,
+            slice_index: 0,
+            num_slices: 2,
+            payload: vec![0; SLICE_SIZE].into(),
+        };
+        assert_eq!(recv.process_slice(first_slice), Err(ChannelError::ReliableChannelMaxMemoryReached));
     }
 
     #[test]

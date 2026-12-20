@@ -6,9 +6,16 @@ use std::time::Duration;
 
 pub(crate) use slice_constructor::SliceConstructor;
 
+use crate::packet::SLICE_SIZE;
+
 // Memory counted for each received message besides its payload,
 // so many small messages can't hold more memory than the channel allows.
 const MESSAGE_OVERHEAD_BYTES: usize = 128;
+
+// Memory counted for a message while its slices are being received
+fn sliced_message_memory(num_slices: usize) -> usize {
+    num_slices * SLICE_SIZE + MESSAGE_OVERHEAD_BYTES
+}
 
 /// Delivery guarantee of a channel
 #[derive(Debug, Clone)]

@@ -6,7 +6,7 @@ use std::{
 use bytes::Bytes;
 
 use crate::{
-    channel::{SliceConstructor, MESSAGE_OVERHEAD_BYTES},
+    channel::{sliced_message_memory, SliceConstructor, MESSAGE_OVERHEAD_BYTES},
     error::ChannelError,
     packet::{Packet, Slice, SLICE_SIZE},
 };
@@ -165,7 +165,7 @@ impl ReceiveChannelUnreliable {
 
     pub fn process_slice(&mut self, slice: Slice, current_time: Duration) -> Result<(), ChannelError> {
         if !self.slices.contains_key(&slice.message_id) {
-            let message_len = slice.num_slices * SLICE_SIZE;
+            let message_len = sliced_message_memory(slice.num_slices);
             if self.memory_usage_bytes + message_len > self.max_memory_usage_bytes {
                 log::warn!(
                     "dropped unreliable slice message received because channel {} is memory limited",
@@ -185,7 +185,7 @@ impl ReceiveChannelUnreliable {
         if let Some(message) = slice_constructor.process_slice(slice.slice_index, slice.num_slices, &slice.payload)? {
             self.slices.remove(&slice.message_id);
             self.slices_last_received.remove(&slice.message_id);
-            self.memory_usage_bytes -= slice.num_slices * SLICE_SIZE;
+            self.memory_usage_bytes -= sliced_message_memory(slice.num_slices);
             self.memory_usage_bytes += message.len() + MESSAGE_OVERHEAD_BYTES;
             self.messages.push_back(message);
         } else {
@@ -211,7 +211,7 @@ impl ReceiveChannelUnreliable {
         for message_id in lost_messages.iter() {
             self.slices_last_received.remove(message_id);
             let slice = self.slices.remove(message_id).expect("discarded slice should exist");
-            self.memory_usage_bytes -= slice.num_slices * SLICE_SIZE;
+            self.memory_usage_bytes -= sliced_message_memory(slice.num_slices);
         }
     }
 
@@ -361,6 +361,22 @@ mod tests {
 
         let received = std::iter::from_fn(|| recv.receive_message()).count();
         assert!(received < max_memory);
+    }
+
+    #[test]
+    fn max_memory_sliced_message() {
+        let max_memory = SLICE_SIZE * 2;
+        let mut recv = ReceiveChannelUnreliable::new(0, max_memory);
+        for slice_index in 0..2 {
+            let slice = Slice {
+                message_id: 0,
+                slice_index,
+                num_slices: 2,
+                payload: vec![0; SLICE_SIZE].into(),
+            };
+            recv.process_slice(slice, Duration::ZERO).unwrap();
+            assert!(recv.memory_usage_bytes <= max_memory);
+        }
     }
 
     #[test]
