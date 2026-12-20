@@ -381,6 +381,12 @@ impl RenetClient {
     /// <p style="background:rgba(77,220,255,0.16);padding:0.5em;">
     /// <strong>Note:</strong> This should only be called by the transport layer.
     /// </p>
+    #[deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::unwrap_used,
+        clippy::expect_used
+    )]
     pub fn process_packet(&mut self, packet: &[u8]) {
         if self.is_disconnected() {
             return;
@@ -453,11 +459,13 @@ impl RenetClient {
                 }
 
                 for packet_sequence in new_acks {
-                    let sent_packet = self.sent_packets.remove(&packet_sequence).unwrap();
+                    let Some(sent_packet) = self.sent_packets.remove(&packet_sequence) else {
+                        continue;
+                    };
                     self.stats.acked_packet(sent_packet.sent_at, self.current_time);
 
                     // Update rtt
-                    let rtt = (self.current_time - sent_packet.sent_at).as_secs_f64();
+                    let rtt = self.current_time.saturating_sub(sent_packet.sent_at).as_secs_f64();
                     if self.rtt < f64::EPSILON {
                         self.rtt = rtt;
                     } else {
@@ -466,9 +474,10 @@ impl RenetClient {
 
                     match sent_packet.info {
                         PacketSentInfo::ReliableMessages { channel_id, message_ids } => {
-                            let reliable_channel = self.send_reliable_channels.get_mut(&channel_id).unwrap();
-                            for message_id in message_ids {
-                                reliable_channel.process_message_ack(message_id);
+                            if let Some(reliable_channel) = self.send_reliable_channels.get_mut(&channel_id) {
+                                for message_id in message_ids {
+                                    reliable_channel.process_message_ack(message_id);
+                                }
                             }
                         }
                         PacketSentInfo::ReliableSliceMessage {
@@ -476,8 +485,9 @@ impl RenetClient {
                             message_id,
                             slice_index,
                         } => {
-                            let reliable_channel = self.send_reliable_channels.get_mut(&channel_id).unwrap();
-                            reliable_channel.process_slice_message_ack(message_id, slice_index);
+                            if let Some(reliable_channel) = self.send_reliable_channels.get_mut(&channel_id) {
+                                reliable_channel.process_slice_message_ack(message_id, slice_index);
+                            }
                         }
                         PacketSentInfo::Ack { largest_acked_packet } => {
                             self.acked_largest(largest_acked_packet);
@@ -612,6 +622,17 @@ impl RenetClient {
         serialized_packets
     }
 
+    #[deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::unwrap_used,
+        clippy::expect_used
+    )]
+    #[allow(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        reason = "`index` is below the ranges' length, `next_index` is checked against it, and a sequence read from a packet is below 2^62"
+    )]
     fn add_pending_ack(&mut self, sequence: u64) {
         if self.pending_acks.is_empty() {
             self.pending_acks.push(sequence..sequence + 1);
@@ -664,10 +685,14 @@ impl RenetClient {
         }
     }
 
+    #[deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::unwrap_used,
+        clippy::expect_used
+    )]
     fn acked_largest(&mut self, largest_ack: u64) {
-        while !self.pending_acks.is_empty() {
-            let range: &mut Range<u64> = &mut self.pending_acks[0];
-
+        while let Some(range) = self.pending_acks.first_mut() {
             // Largest ack is below the range, stop checking
             if largest_ack < range.start {
                 return;
@@ -681,7 +706,7 @@ impl RenetClient {
 
             // Largest ack is contained in the range
             // Update start
-            range.start = largest_ack + 1;
+            range.start = largest_ack.saturating_add(1);
             if range.is_empty() {
                 self.pending_acks.remove(0);
             }
