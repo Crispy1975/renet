@@ -1,3 +1,10 @@
+#![deny(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
+
 use std::{collections::HashMap, net::SocketAddr, time::Duration};
 
 use crate::{
@@ -155,7 +162,7 @@ impl NetcodeServer {
             current_time: Duration::ZERO,
             max_clients: 32,
             protocol_id: 0,
-            public_addresses: vec!["127.0.0.1:0".parse().unwrap()],
+            public_addresses: vec![SocketAddr::from(([127, 0, 0, 1], 0))],
             authentication: ServerAuthentication::Unsecure,
         };
         Self::new(config)
@@ -169,6 +176,7 @@ impl NetcodeServer {
         self.current_time
     }
 
+    #[allow(clippy::indexing_slicing, reason = "`oldest_entry` is the index of one of the entries")]
     fn find_or_add_connect_token_entry(&mut self, new_entry: ConnectTokenEntry) -> bool {
         let mut min = Duration::MAX;
         let mut oldest_entry = 0;
@@ -216,7 +224,7 @@ impl NetcodeServer {
     /// Useful to detect users that are timing out.
     pub fn time_since_last_received_packet(&self, client_id: u64) -> Option<Duration> {
         if let Some(client) = find_client_by_id(&self.clients, client_id) {
-            let time = self.current_time - client.last_packet_received_time;
+            let time = self.current_time.saturating_sub(client.last_packet_received_time);
             return Some(time);
         }
 
@@ -232,6 +240,11 @@ impl NetcodeServer {
         None
     }
 
+    #[allow(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "a u64 counted up once per packet cannot overflow, and `len` is what `encode` wrote to `out`"
+    )]
     fn handle_connection_request<'a>(
         &mut self,
         addr: SocketAddr,
@@ -357,6 +370,11 @@ impl NetcodeServer {
     }
 
     /// Returns an encoded packet payload to be sent to the client
+    #[allow(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "a u64 counted up once per packet cannot overflow, and `len` is what `encode` wrote to `out`"
+    )]
     pub fn generate_payload_packet<'s>(&'s mut self, client_id: u64, payload: &[u8]) -> Result<(SocketAddr, &'s mut [u8]), NetcodeError> {
         if payload.len() > NETCODE_MAX_PAYLOAD_BYTES {
             return Err(NetcodeError::PayloadAboveLimit);
@@ -407,6 +425,7 @@ impl NetcodeServer {
 
             match client.state {
                 ConnectionState::Connected => match packet {
+                    #[allow(clippy::indexing_slicing, reason = "`slot` is where `client` was found")]
                     Packet::Disconnect => {
                         client.state = ConnectionState::Disconnected;
                         let client_id = client.client_id;
@@ -477,6 +496,7 @@ impl NetcodeServer {
                         return Ok(ServerResult::None);
                     }
 
+                    #[allow(clippy::unwrap_used, reason = "`pending` was found at `addr`")]
                     let mut pending = self.pending_clients.remove(&addr).unwrap();
                     if find_client_slot_by_id(&self.clients, challenge_token.client_id).is_some() {
                         log::debug!(
@@ -486,6 +506,11 @@ impl NetcodeServer {
                         return Ok(ServerResult::None);
                     }
                     match self.clients.iter().position(|c| c.is_none()) {
+                        #[allow(
+                            clippy::arithmetic_side_effects,
+                            clippy::indexing_slicing,
+                            reason = "a u64 counted up once per packet cannot overflow, and `len` is what `encode` wrote to `out`"
+                        )]
                         None => {
                             let packet = Packet::ConnectionDenied;
                             let len = packet.encode(&mut self.out, self.protocol_id, Some((self.global_sequence, &pending.send_key)))?;
@@ -495,6 +520,11 @@ impl NetcodeServer {
                                 payload: &mut self.out[..len],
                             });
                         }
+                        #[allow(
+                            clippy::arithmetic_side_effects,
+                            clippy::indexing_slicing,
+                            reason = "a u64 counted up once per packet cannot overflow, `client_index` is the empty slot found, and `len` is what `encode` wrote to `out`"
+                        )]
                         Some(client_index) => {
                             pending.state = ConnectionState::Connected;
                             pending.user_data = challenge_token.user_data;
@@ -580,7 +610,7 @@ impl NetcodeServer {
 
     /// Advance the server current time, and remove any pending connections that have expired.
     pub fn update(&mut self, duration: Duration) {
-        self.current_time += duration;
+        self.current_time = self.current_time.saturating_add(duration);
 
         for client in self.pending_clients.values_mut() {
             if self.current_time.as_secs() > client.expire_timestamp {
@@ -606,6 +636,11 @@ impl NetcodeServer {
     /// }
     /// # fn send_to(p: &[u8], addr: std::net::SocketAddr) {}
     /// ```
+    #[allow(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "`slot` is where the client was found, a u64 counted up once per packet cannot overflow, and `len` is what `encode` wrote to `out`"
+    )]
     pub fn update_client(&mut self, client_id: u64) -> ServerResult<'_, '_> {
         let slot = match find_client_slot_by_id(&self.clients, client_id) {
             None => return ServerResult::None,
@@ -614,7 +649,7 @@ impl NetcodeServer {
 
         if let Some(client) = &mut self.clients[slot] {
             let connection_timed_out = client.timeout_seconds > 0
-                && (client.last_packet_received_time + Duration::from_secs(client.timeout_seconds as u64) < self.current_time);
+                && self.current_time.saturating_sub(client.last_packet_received_time) > Duration::from_secs(client.timeout_seconds as u64);
             if connection_timed_out {
                 log::debug!("Client {} disconnected, connection timed out", client.client_id);
                 client.state = ConnectionState::Disconnected;
@@ -646,7 +681,7 @@ impl NetcodeServer {
                 };
             }
 
-            if client.last_packet_send_time + NETCODE_SEND_RATE <= self.current_time {
+            if self.current_time.saturating_sub(client.last_packet_send_time) >= NETCODE_SEND_RATE {
                 let packet = Packet::KeepAlive {
                     client_index: slot as u32,
                     max_clients: self.max_clients as u32,
@@ -679,6 +714,11 @@ impl NetcodeServer {
     // TODO: we can return Result<PacketToSend, NetcodeError>
     //       but the library user would need to be aware that he has to run
     //       the same code as Result::ClientDisconnected
+    #[allow(
+        clippy::indexing_slicing,
+        clippy::unwrap_used,
+        reason = "`slot` is where the client was found, and `len` is what `encode` wrote to `out`"
+    )]
     pub fn disconnect(&mut self, client_id: u64) -> ServerResult<'_, '_> {
         if let Some(slot) = find_client_slot_by_id(&self.clients, client_id) {
             let client = self.clients[slot].take().unwrap();

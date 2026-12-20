@@ -1,3 +1,10 @@
+#![deny(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
+
 use chacha20poly1305::aead::{rand_core::RngCore, OsRng};
 use chacha20poly1305::{AeadInPlace, ChaCha20Poly1305, Error as CryptoError, Key, KeyInit, Nonce, Tag, XChaCha20Poly1305, XNonce};
 
@@ -7,7 +14,7 @@ pub fn dencrypted_in_place(buffer: &mut [u8], sequence: u64, private_key: &[u8; 
     let mut nonce = [0; 12];
     nonce[4..12].copy_from_slice(&sequence.to_le_bytes());
     let nonce = Nonce::from(nonce);
-    let (buffer, tag) = buffer.split_at_mut(buffer.len() - NETCODE_MAC_BYTES);
+    let (buffer, tag) = buffer.split_last_chunk_mut::<NETCODE_MAC_BYTES>().ok_or(CryptoError)?;
     let tag = Tag::from_slice(tag);
 
     let key = Key::from_slice(private_key);
@@ -18,7 +25,7 @@ pub fn dencrypted_in_place(buffer: &mut [u8], sequence: u64, private_key: &[u8; 
 
 pub fn dencrypted_in_place_xnonce(buffer: &mut [u8], xnonce: &[u8; 24], private_key: &[u8; 32], aad: &[u8]) -> Result<(), CryptoError> {
     let xnonce = XNonce::from_slice(xnonce);
-    let (buffer, tag) = buffer.split_at_mut(buffer.len() - NETCODE_MAC_BYTES);
+    let (buffer, tag) = buffer.split_last_chunk_mut::<NETCODE_MAC_BYTES>().ok_or(CryptoError)?;
     let tag = Tag::from_slice(tag);
 
     let key = Key::from_slice(private_key);
@@ -31,7 +38,7 @@ pub fn encrypt_in_place(buffer: &mut [u8], sequence: u64, key: &[u8; 32], aad: &
     let mut nonce = [0; 12];
     nonce[4..12].copy_from_slice(&sequence.to_le_bytes());
     let nonce = Nonce::from(nonce);
-    let (buffer, buffer_tag) = buffer.split_at_mut(buffer.len() - NETCODE_MAC_BYTES);
+    let (buffer, buffer_tag) = buffer.split_last_chunk_mut::<NETCODE_MAC_BYTES>().ok_or(CryptoError)?;
 
     let key = Key::from_slice(key);
     let cipher = ChaCha20Poly1305::new(key);
@@ -42,7 +49,7 @@ pub fn encrypt_in_place(buffer: &mut [u8], sequence: u64, key: &[u8; 32], aad: &
 }
 
 pub fn encrypt_in_place_xnonce(buffer: &mut [u8], xnonce: &[u8; 24], key: &[u8; 32], aad: &[u8]) -> Result<(), CryptoError> {
-    let (buffer, buffer_tag) = buffer.split_at_mut(buffer.len() - NETCODE_MAC_BYTES);
+    let (buffer, buffer_tag) = buffer.split_last_chunk_mut::<NETCODE_MAC_BYTES>().ok_or(CryptoError)?;
 
     let xnonce = XNonce::from_slice(xnonce);
     let key = Key::from_slice(key);
@@ -80,5 +87,17 @@ mod tests {
         encrypt_in_place(&mut data, sequence, key, aad).unwrap();
         dencrypted_in_place(&mut data, sequence, key, aad).unwrap();
         assert_eq!(&data[..data_len], b"some packet data");
+    }
+
+    #[test]
+    fn buffer_shorter_than_mac() {
+        let key = b"an example very very secret key."; // 32-bytes
+        let xnonce = [0; 24];
+        let mut data = [0u8; NETCODE_MAC_BYTES - 1];
+
+        assert!(encrypt_in_place(&mut data, 0, key, b"").is_err());
+        assert!(dencrypted_in_place(&mut data, 0, key, b"").is_err());
+        assert!(encrypt_in_place_xnonce(&mut data, &xnonce, key, b"").is_err());
+        assert!(dencrypted_in_place_xnonce(&mut data, &xnonce, key, b"").is_err());
     }
 }

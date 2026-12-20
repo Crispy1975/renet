@@ -1,3 +1,10 @@
+#![deny(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
+
 use std::{
     error::Error,
     fmt,
@@ -96,7 +103,7 @@ impl ConnectToken {
         user_data: Option<&[u8; NETCODE_USER_DATA_BYTES]>,
         private_key: &[u8; NETCODE_KEY_BYTES],
     ) -> Result<Self, TokenGenerationError> {
-        let expire_timestamp = current_time.as_secs() + expire_seconds;
+        let expire_timestamp = current_time.as_secs().saturating_add(expire_seconds);
 
         let private_connect_token = PrivateConnectToken::generate(client_id, timeout_seconds, server_addresses, user_data)?;
         let mut private_data = [0u8; NETCODE_CONNECT_TOKEN_PRIVATE_BYTES];
@@ -183,8 +190,8 @@ impl PrivateConnectToken {
         }
 
         let mut server_addresses_arr = [None; 32];
-        for (i, addr) in server_addresses.into_iter().enumerate() {
-            server_addresses_arr[i] = Some(addr);
+        for (slot, addr) in server_addresses_arr.iter_mut().zip(server_addresses) {
+            *slot = Some(addr);
         }
 
         let client_to_server_key = generate_random_bytes();
@@ -415,5 +422,21 @@ mod tests {
         assert_eq!(token.server_addresses, private.server_addresses);
         assert_eq!(token.client_to_server_key, private.client_to_server_key);
         assert_eq!(token.server_to_client_key, private.server_to_client_key);
+    }
+
+    #[test]
+    fn connect_token_above_server_address_limit() {
+        let server_addresses = vec!["127.0.0.1:8080".parse().unwrap(); 33];
+        let private_key = b"an example very very secret key."; // 32-bytes
+        let result = ConnectToken::generate(Duration::ZERO, 2, 3, 4, 5, server_addresses, None, private_key);
+        assert!(matches!(result, Err(TokenGenerationError::MaxHostCount)));
+    }
+
+    #[test]
+    fn connect_token_longest_expiry() {
+        let server_addresses = vec!["127.0.0.1:8080".parse().unwrap()];
+        let private_key = b"an example very very secret key."; // 32-bytes
+        let token = ConnectToken::generate(Duration::from_secs(1), 2, u64::MAX, 4, 5, server_addresses, None, private_key).unwrap();
+        assert_eq!(token.expire_timestamp, u64::MAX);
     }
 }

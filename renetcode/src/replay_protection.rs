@@ -1,3 +1,10 @@
+#![deny(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
+
 const NETCODE_REPLAY_BUFFER_SIZE: usize = 256;
 const EMPTY: u64 = u64::MAX;
 
@@ -21,6 +28,7 @@ impl ReplayProtection {
         }
     }
 
+    #[allow(clippy::indexing_slicing, reason = "`index` is a remainder of the buffer's size")]
     pub fn already_received(&self, sequence: u64) -> bool {
         if sequence.saturating_add(NETCODE_REPLAY_BUFFER_SIZE as u64) <= self.most_recent_sequence {
             return true;
@@ -38,6 +46,7 @@ impl ReplayProtection {
         false
     }
 
+    #[allow(clippy::indexing_slicing, reason = "`index` is a remainder of the buffer's size")]
     pub fn advance_sequence(&mut self, sequence: u64) {
         if sequence > self.most_recent_sequence {
             self.most_recent_sequence = sequence;

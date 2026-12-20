@@ -1,3 +1,10 @@
+#![deny(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
+
 use std::io::{self, Cursor, Write};
 
 use crate::crypto::{dencrypted_in_place, encrypt_in_place};
@@ -214,6 +221,11 @@ impl<'a> Packet<'a> {
         }
     }
 
+    #[allow(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "`end` is a position in `buffer`, and the tag is checked to fit after it"
+    )]
     pub fn encode(&self, buffer: &mut [u8], protocol_id: u64, crypto_info: Option<(u64, &[u8; 32])>) -> Result<usize, NetcodeError> {
         if matches!(self, Packet::ConnectionRequest { .. }) {
             let mut writer = io::Cursor::new(buffer);
@@ -262,12 +274,13 @@ impl<'a> Packet<'a> {
             return Err(NetcodeError::PacketTooSmall);
         }
 
-        let prefix_byte = buffer[0];
+        let prefix_byte = *buffer.first().ok_or(NetcodeError::PacketTooSmall)?;
         let (packet_type, sequence_len) = decode_prefix(prefix_byte);
         let packet_type = PacketType::from_u8(packet_type)?;
 
         if matches!(packet_type, PacketType::ConnectionRequest) {
-            Ok((0, Packet::read(PacketType::ConnectionRequest, &buffer[1..])?))
+            let request = buffer.get(1..).ok_or(NetcodeError::PacketTooSmall)?;
+            Ok((0, Packet::read(PacketType::ConnectionRequest, request)?))
         } else if let Some(private_key) = private_key {
             let (sequence, aad, read_pos) = {
                 let src = &mut io::Cursor::new(&mut buffer);
@@ -277,9 +290,10 @@ impl<'a> Packet<'a> {
                 (sequence, additional_data, src.position() as usize)
             };
 
-            if buffer.len() < read_pos + NETCODE_MAC_BYTES {
-                return Err(NetcodeError::PacketTooSmall);
-            }
+            let encrypted = buffer
+                .get_mut(read_pos..)
+                .filter(|encrypted| encrypted.len() >= NETCODE_MAC_BYTES)
+                .ok_or(NetcodeError::PacketTooSmall)?;
 
             if let Some(ref replay_protection) = replay_protection {
                 if packet_type.apply_replay_protection() && replay_protection.already_received(sequence) {
@@ -287,7 +301,7 @@ impl<'a> Packet<'a> {
                 }
             }
 
-            dencrypted_in_place(&mut buffer[read_pos..], sequence, private_key, &aad)?;
+            dencrypted_in_place(encrypted, sequence, private_key, &aad)?;
 
             if let Some(replay_protection) = replay_protection {
                 if packet_type.apply_replay_protection() {
@@ -295,7 +309,10 @@ impl<'a> Packet<'a> {
                 }
             }
 
-            let packet = Packet::read(packet_type, &buffer[read_pos..buffer.len() - NETCODE_MAC_BYTES])?;
+            let (decrypted, _) = encrypted
+                .split_last_chunk::<NETCODE_MAC_BYTES>()
+                .ok_or(NetcodeError::PacketTooSmall)?;
+            let packet = Packet::read(packet_type, decrypted)?;
             Ok((sequence, packet))
         } else {
             Err(NetcodeError::UnavailablePrivateKey)
@@ -355,6 +372,7 @@ fn encode_prefix(value: u8, sequence: u64) -> u8 {
     value | ((sequence_bytes_required(sequence) as u8) << 4)
 }
 
+#[allow(clippy::arithmetic_side_effects, reason = "`i` is below 8")]
 fn sequence_bytes_required(sequence: u64) -> usize {
     let mut mask: u64 = 0xFF00_0000_0000_0000;
     for i in 0..8 {
@@ -368,6 +386,7 @@ fn sequence_bytes_required(sequence: u64) -> usize {
     0
 }
 
+#[allow(clippy::indexing_slicing, reason = "a u64 needs at most 8 bytes")]
 fn write_sequence(out: &mut impl io::Write, seq: u64) -> Result<usize, io::Error> {
     let len = sequence_bytes_required(seq);
     let sequence_scratch = seq.to_le_bytes();
@@ -375,12 +394,11 @@ fn write_sequence(out: &mut impl io::Write, seq: u64) -> Result<usize, io::Error
 }
 
 fn read_sequence(source: &mut impl io::Read, len: usize) -> Result<u64, io::Error> {
-    if len > 8 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "sequence is longer than 8 bytes"));
-    }
-
     let mut seq_scratch = [0; 8];
-    source.read_exact(&mut seq_scratch[0..len])?;
+    let seq_bytes = seq_scratch
+        .get_mut(..len)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "sequence is longer than 8 bytes"))?;
+    source.read_exact(seq_bytes)?;
     Ok(u64::from_le_bytes(seq_scratch))
 }
 
