@@ -52,8 +52,8 @@ pub struct ReceiveChannelReliable {
     messages: BTreeMap<u64, Bytes>,
     oldest_pending_message_id: u64,
     reliable_order: ReliableOrder,
-    memory_usage_bytes: usize,
-    max_memory_usage_bytes: usize,
+    pub memory_usage_bytes: usize,
+    pub max_memory_usage_bytes: usize,
 }
 
 impl UnackedMessage {

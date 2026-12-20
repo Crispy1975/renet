@@ -309,3 +309,23 @@ impl RenetServer {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote_connection::tests::{process_random_packets, small_channels};
+
+    #[test]
+    fn random_packets() {
+        let client_id: ClientId = 1;
+        process_random_packets(
+            || {
+                let mut server = RenetServer::new(small_channels());
+                server.add_connection(client_id);
+                server
+            },
+            |server| server.connections.get_mut(&client_id).unwrap(),
+            |server, packet| server.process_packet_from(packet, client_id).unwrap(),
+        );
+    }
+}

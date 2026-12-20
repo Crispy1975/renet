@@ -781,7 +781,12 @@ fn find_client_mut_by_addr(clients: &mut [Option<Connection>], addr: SocketAddr)
 
 #[cfg(test)]
 mod tests {
-    use crate::{client::NetcodeClient, token::ConnectToken, ClientAuthentication};
+    use crate::{
+        client::NetcodeClient,
+        random_packets::{encrypted_packet, unauthenticated_packet, RANDOM_PACKETS},
+        token::ConnectToken,
+        ClientAuthentication,
+    };
 
     use super::*;
 
@@ -952,11 +957,7 @@ mod tests {
             let mut server = new_server();
             let handshake = connect_client(&mut server, Duration::ZERO);
             // Neither a connection request nor a replayed response proves the client is still there
-            let packet = if replay_response {
-                handshake.response
-            } else {
-                connection_request.clone()
-            };
+            let packet = if replay_response { handshake.response } else { connection_request.clone() };
             for _ in 0..=TIMEOUT_SECONDS {
                 server.update(Duration::from_secs(1));
                 assert_eq!(server.process_packet(client_addr, &mut packet.clone()), ServerResult::None);
@@ -1089,6 +1090,65 @@ mod tests {
         let result = server.process_packet(client_addr, &mut buffer[..len]);
         assert_eq!(result, ServerResult::None);
         assert!(!server.is_client_connected(connect_token.client_id));
+    }
+
+    // Time moves on first, so that refreshing a timer would show as a change
+    fn process_unauthenticated_packets(server: &mut NetcodeServer, valid_packets: &[Vec<u8>]) {
+        let mut rng = fastrand::Rng::with_seed(1);
+        let client_addr: SocketAddr = CLIENT_ADDR.parse().unwrap();
+        server.update(Duration::from_secs(1));
+        let state = format!("{server:?}");
+        for _ in 0..RANDOM_PACKETS {
+            let mut packet = unauthenticated_packet(&mut rng, valid_packets);
+            assert_eq!(server.process_packet(client_addr, &mut packet), ServerResult::None);
+        }
+        assert!(state == format!("{server:?}"), "an unauthenticated packet changed the server");
+    }
+
+    #[test]
+    fn random_packets_from_new_address() {
+        let Handshake { request, response, .. } = connect_client(&mut new_server(), Duration::ZERO);
+        process_unauthenticated_packets(&mut new_server(), &[request, response]);
+    }
+
+    #[test]
+    fn random_packets_from_pending_address() {
+        let client_addr: SocketAddr = CLIENT_ADDR.parse().unwrap();
+        let handshake = connect_client(&mut new_server(), Duration::ZERO);
+        let mut server = new_server();
+        server.process_packet(client_addr, &mut handshake.request.clone());
+        assert_eq!(server.pending_clients.len(), 1);
+        process_unauthenticated_packets(&mut server, &[handshake.request, handshake.response]);
+
+        let mut rng = fastrand::Rng::with_seed(1);
+        for _ in 0..RANDOM_PACKETS {
+            let mut packet = encrypted_packet(&mut rng, TEST_PROTOCOL_ID, &handshake.client_key);
+            assert_eq!(server.process_packet(client_addr, &mut packet), ServerResult::None);
+        }
+        assert_eq!(server.pending_clients.len(), 1);
+    }
+
+    #[test]
+    fn random_packets_from_connected_address() {
+        let client_addr: SocketAddr = CLIENT_ADDR.parse().unwrap();
+        let mut server = new_server();
+        let mut handshake = connect_client(&mut server, Duration::ZERO);
+        process_unauthenticated_packets(&mut server, &[handshake.request, handshake.response.clone()]);
+
+        let mut rng = fastrand::Rng::with_seed(1);
+        let mut payloads = 0;
+        for _ in 0..RANDOM_PACKETS {
+            let mut packet = encrypted_packet(&mut rng, TEST_PROTOCOL_ID, &handshake.client_key);
+            match server.process_packet(client_addr, &mut packet) {
+                ServerResult::Payload { .. } => payloads += 1,
+                ServerResult::ClientDisconnected { .. } => {
+                    server = new_server();
+                    handshake = connect_client(&mut server, Duration::ZERO);
+                }
+                result => assert_eq!(result, ServerResult::None),
+            }
+        }
+        assert!(payloads > 0);
     }
 
     #[test]

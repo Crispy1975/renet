@@ -20,6 +20,8 @@ mod client;
 mod crypto;
 mod error;
 mod packet;
+#[cfg(test)]
+mod random_packets;
 mod replay_protection;
 mod serialize;
 mod server;

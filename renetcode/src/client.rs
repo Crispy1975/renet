@@ -396,7 +396,11 @@ impl NetcodeClient {
 
 #[cfg(test)]
 mod tests {
-    use crate::{crypto::generate_random_bytes, NETCODE_MAX_PACKET_BYTES};
+    use crate::{
+        crypto::generate_random_bytes,
+        random_packets::{encrypted_packet, unauthenticated_packet, RANDOM_PACKETS},
+        NETCODE_MAX_PACKET_BYTES,
+    };
 
     use super::*;
 
@@ -501,5 +505,56 @@ mod tests {
         }
         assert!(client.update(timed_out).is_none());
         assert_eq!(client.disconnect_reason(), Some(DisconnectReason::ConnectionRequestTimedOut));
+    }
+
+    #[test]
+    fn random_packets() {
+        let connect_token = connect_token(vec!["127.0.0.1:8080".parse().unwrap()]);
+        let protocol_id = connect_token.protocol_id;
+        let server_key = connect_token.server_to_client_key;
+        let authentication = ClientAuthentication::Secure { connect_token };
+        let encode = |packet: Packet| {
+            let mut buffer = [0u8; NETCODE_MAX_PACKET_BYTES];
+            let len = packet.encode(&mut buffer, protocol_id, Some((0, &server_key))).unwrap();
+            buffer[..len].to_vec()
+        };
+        let challenge = encode(Packet::Challenge {
+            token_sequence: 1,
+            token_data: [7; NETCODE_CHALLENGE_TOKEN_BYTES],
+        });
+        let keep_alive = encode(Packet::KeepAlive {
+            client_index: 2,
+            max_clients: 4,
+        });
+
+        let mut rng = fastrand::Rng::with_seed(1);
+        let mut client = NetcodeClient::new(Duration::ZERO, authentication.clone()).unwrap();
+        for (state, reached_by) in [
+            (ClientState::SendingConnectionRequest, None),
+            (ClientState::SendingConnectionResponse, Some(&challenge)),
+            (ClientState::Connected, Some(&keep_alive)),
+        ] {
+            if let Some(packet) = reached_by {
+                client.process_packet(&mut packet.clone());
+            }
+            assert_eq!(client.state, state);
+            client.update(Duration::from_millis(1));
+            let before = format!("{client:?}");
+            for _ in 0..RANDOM_PACKETS {
+                let mut packet = unauthenticated_packet(&mut rng, &[challenge.clone(), keep_alive.clone()]);
+                assert_eq!(client.process_packet(&mut packet), None);
+            }
+            assert!(before == format!("{client:?}"), "an unauthenticated packet changed the client");
+        }
+
+        let mut payloads = 0;
+        for _ in 0..RANDOM_PACKETS {
+            let mut packet = encrypted_packet(&mut rng, protocol_id, &server_key);
+            payloads += usize::from(client.process_packet(&mut packet).is_some());
+            if client.disconnect_reason().is_some() {
+                client = NetcodeClient::new(Duration::ZERO, authentication.clone()).unwrap();
+            }
+        }
+        assert!(payloads > 0);
     }
 }

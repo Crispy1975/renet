@@ -26,8 +26,8 @@ pub struct ReceiveChannelUnreliable {
     messages: VecDeque<Bytes>,
     slices: BTreeMap<u64, SliceConstructor>,
     slices_last_received: BTreeMap<u64, Duration>,
-    max_memory_usage_bytes: usize,
-    memory_usage_bytes: usize,
+    pub max_memory_usage_bytes: usize,
+    pub memory_usage_bytes: usize,
 }
 
 impl SendChannelUnreliable {

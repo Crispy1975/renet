@@ -698,8 +698,9 @@ impl RenetClient {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::packet::{Slice, SLICE_SIZE};
 
     #[test]
     fn pending_acks() {
@@ -779,5 +780,121 @@ mod tests {
 
         connection.update(Duration::from_secs(4));
         assert_eq!(connection.sent_packets.len(), 0);
+    }
+
+    pub(crate) fn small_channels() -> ConnectionConfig {
+        let mut channels = DefaultChannel::config();
+        for channel in channels.iter_mut() {
+            channel.max_memory_usage_bytes = 10_000;
+        }
+        ConnectionConfig {
+            available_bytes_per_tick: 60_000,
+            server_channels_config: channels.clone(),
+            client_channels_config: channels,
+        }
+    }
+
+    fn random_packet(rng: &mut fastrand::Rng) -> Vec<u8> {
+        let sequence = rng.u64(..100);
+        let unreliable_channel = DefaultChannel::Unreliable.into();
+        let reliable_channel = if rng.bool() { DefaultChannel::ReliableOrdered.into() } else { DefaultChannel::ReliableUnordered.into() };
+        let small_messages: Vec<(u64, Bytes)> = (0..rng.u64(..10))
+            .map(|_| (rng.u64(..100), vec![0; rng.usize(..100)].into()))
+            .collect();
+        let message_id = rng.u64(..100);
+        let num_slices = 1 + message_id as usize % 3;
+        let slice = Slice {
+            message_id,
+            slice_index: rng.usize(..num_slices),
+            num_slices,
+            payload: vec![0; SLICE_SIZE].into(),
+        };
+        let first_acked = rng.u64(..10);
+        let packet = match rng.u8(..5) {
+            0 => Packet::SmallReliable {
+                sequence,
+                channel_id: reliable_channel,
+                messages: small_messages,
+            },
+            1 => Packet::SmallUnreliable {
+                sequence,
+                channel_id: unreliable_channel,
+                messages: small_messages.into_iter().map(|(_, message)| message).collect(),
+            },
+            2 => Packet::ReliableSlice {
+                sequence,
+                channel_id: reliable_channel,
+                slice,
+            },
+            3 => Packet::UnreliableSlice {
+                sequence,
+                channel_id: unreliable_channel,
+                slice,
+            },
+            _ => Packet::Ack {
+                sequence,
+                ack_ranges: vec![first_acked..first_acked + 2, first_acked + 5..first_acked + 9],
+            },
+        };
+        let mut buffer = [0u8; 1400];
+        let len = packet.to_bytes(&mut octets::OctetsMut::with_slice(&mut buffer)).unwrap();
+        let mut bytes = buffer[..len].to_vec();
+
+        // Most packets stay valid, since a connection ends at the first that isn't
+        match rng.u8(..20) {
+            0 => {
+                let header_bits = len.min(16) * 8;
+                let bit = rng.usize(..header_bits);
+                bytes[bit / 8] ^= 1 << (bit % 8);
+            }
+            1 => bytes.truncate(rng.usize(..len)),
+            2 => bytes.fill_with(|| rng.u8(..)),
+            _ => {}
+        }
+        bytes
+    }
+
+    // Sends random packets to a connection, and starts another whenever it disconnects
+    pub(crate) fn process_random_packets<T>(
+        connect: impl Fn() -> T,
+        connection: impl Fn(&mut T) -> &mut RenetClient,
+        process_packet: impl Fn(&mut T, &[u8]),
+    ) {
+        let mut rng = fastrand::Rng::with_seed(1);
+        let mut received_messages = 0;
+        let mut receiver = connect();
+        for _ in 0..50_000 {
+            process_packet(&mut receiver, &random_packet(&mut rng));
+
+            let client = connection(&mut receiver);
+            for channel in client.receive_reliable_channels.values() {
+                assert!(channel.memory_usage_bytes <= channel.max_memory_usage_bytes);
+            }
+            for channel in client.receive_unreliable_channels.values() {
+                assert!(channel.memory_usage_bytes <= channel.max_memory_usage_bytes);
+            }
+            if client.is_disconnected() {
+                receiver = connect();
+                continue;
+            }
+            if rng.u8(..10) == 0 {
+                client.update(Duration::from_millis(rng.u64(..1000)));
+                for channel_id in 0..3 {
+                    client.send_message(channel_id, vec![0; rng.usize(..SLICE_SIZE * 3)]);
+                    received_messages += std::iter::from_fn(|| client.receive_message(channel_id)).count();
+                }
+                client.get_packets_to_send();
+            }
+        }
+        assert!(received_messages > 0);
+    }
+
+    #[test]
+    fn random_packets() {
+        process_random_packets(
+            || RenetClient::new(small_channels()),
+            |client| client,
+            |client, packet| client.process_packet(packet),
+        );
     }
 }
