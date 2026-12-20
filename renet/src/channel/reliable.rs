@@ -259,6 +259,12 @@ impl SendChannelReliable {
     }
 }
 
+#[deny(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
 impl ReceiveChannelReliable {
     pub fn new(max_memory_usage_bytes: usize, ordered: bool) -> Self {
         let reliable_order = match ordered {
@@ -287,11 +293,12 @@ impl ReceiveChannelReliable {
         match &mut self.reliable_order {
             ReliableOrder::Ordered => {
                 if let btree_map::Entry::Vacant(entry) = self.messages.entry(message_id) {
-                    let message_size = message.len() + MESSAGE_OVERHEAD_BYTES;
-                    if self.memory_usage_bytes + message_size > self.max_memory_usage_bytes {
+                    let message_size = message.len().saturating_add(MESSAGE_OVERHEAD_BYTES);
+                    let memory_usage_bytes = self.memory_usage_bytes.saturating_add(message_size);
+                    if memory_usage_bytes > self.max_memory_usage_bytes {
                         return Err(ChannelError::ReliableChannelMaxMemoryReached);
                     }
-                    self.memory_usage_bytes += message_size;
+                    self.memory_usage_bytes = memory_usage_bytes;
 
                     entry.insert(message);
                 }
@@ -305,11 +312,12 @@ impl ReceiveChannelReliable {
                 }
 
                 if !received_messages.contains(&message_id) {
-                    let message_size = message.len() + MESSAGE_OVERHEAD_BYTES;
-                    if self.memory_usage_bytes + message_size > self.max_memory_usage_bytes {
+                    let message_size = message.len().saturating_add(MESSAGE_OVERHEAD_BYTES);
+                    let memory_usage_bytes = self.memory_usage_bytes.saturating_add(message_size);
+                    if memory_usage_bytes > self.max_memory_usage_bytes {
                         return Err(ChannelError::ReliableChannelMaxMemoryReached);
                     }
-                    self.memory_usage_bytes += message_size;
+                    self.memory_usage_bytes = memory_usage_bytes;
 
                     received_messages.insert(message_id);
                     self.messages.insert(message_id, message);
@@ -328,10 +336,11 @@ impl ReceiveChannelReliable {
 
         if !self.slices.contains_key(&slice.message_id) {
             let message_len = sliced_message_memory(slice.num_slices);
-            if self.memory_usage_bytes + message_len > self.max_memory_usage_bytes {
+            let memory_usage_bytes = self.memory_usage_bytes.saturating_add(message_len);
+            if memory_usage_bytes > self.max_memory_usage_bytes {
                 return Err(ChannelError::ReliableChannelMaxMemoryReached);
             }
-            self.memory_usage_bytes += message_len;
+            self.memory_usage_bytes = memory_usage_bytes;
         }
 
         let slice_constructor = self
@@ -341,7 +350,7 @@ impl ReceiveChannelReliable {
 
         if let Some(message) = slice_constructor.process_slice(slice.slice_index, slice.num_slices, &slice.payload)? {
             // Memory usage is re-added with the exactly message size
-            self.memory_usage_bytes -= sliced_message_memory(slice.num_slices);
+            self.memory_usage_bytes = self.memory_usage_bytes.saturating_sub(sliced_message_memory(slice.num_slices));
             self.process_message(message, slice.message_id)?;
             self.slices.remove(&slice.message_id);
         }
@@ -354,8 +363,10 @@ impl ReceiveChannelReliable {
             ReliableOrder::Ordered => {
                 let message = self.messages.remove(&self.oldest_pending_message_id)?;
 
-                self.oldest_pending_message_id += 1;
-                self.memory_usage_bytes -= message.len() + MESSAGE_OVERHEAD_BYTES;
+                self.oldest_pending_message_id = self.oldest_pending_message_id.saturating_add(1);
+                self.memory_usage_bytes = self
+                    .memory_usage_bytes
+                    .saturating_sub(message.len().saturating_add(MESSAGE_OVERHEAD_BYTES));
                 Some(message)
             }
             ReliableOrder::Unordered { received_messages, .. } => {
@@ -366,13 +377,13 @@ impl ReceiveChannelReliable {
                     // until we find an message that was not received
                     while received_messages.contains(&self.oldest_pending_message_id) {
                         received_messages.remove(&self.oldest_pending_message_id);
-                        self.oldest_pending_message_id += 1;
+                        self.oldest_pending_message_id = self.oldest_pending_message_id.saturating_add(1);
                         // A message's id outlives the message, so its overhead is freed with the id
-                        self.memory_usage_bytes -= MESSAGE_OVERHEAD_BYTES;
+                        self.memory_usage_bytes = self.memory_usage_bytes.saturating_sub(MESSAGE_OVERHEAD_BYTES);
                     }
                 }
 
-                self.memory_usage_bytes -= message.len();
+                self.memory_usage_bytes = self.memory_usage_bytes.saturating_sub(message.len());
                 Some(message)
             }
         }

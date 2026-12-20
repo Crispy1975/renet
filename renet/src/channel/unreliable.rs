@@ -137,6 +137,12 @@ impl SendChannelUnreliable {
     }
 }
 
+#[deny(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
 impl ReceiveChannelUnreliable {
     pub fn new(channel_id: u8, max_memory_usage_bytes: usize) -> Self {
         Self {
@@ -150,8 +156,9 @@ impl ReceiveChannelUnreliable {
     }
 
     pub fn process_message(&mut self, message: Bytes) {
-        let message_size = message.len() + MESSAGE_OVERHEAD_BYTES;
-        if self.memory_usage_bytes + message_size > self.max_memory_usage_bytes {
+        let message_size = message.len().saturating_add(MESSAGE_OVERHEAD_BYTES);
+        let memory_usage_bytes = self.memory_usage_bytes.saturating_add(message_size);
+        if memory_usage_bytes > self.max_memory_usage_bytes {
             log::warn!(
                 "dropped unreliable message received because channel {} is memory limited",
                 self.channel_id
@@ -159,14 +166,15 @@ impl ReceiveChannelUnreliable {
             return;
         }
 
-        self.memory_usage_bytes += message_size;
+        self.memory_usage_bytes = memory_usage_bytes;
         self.messages.push_back(message);
     }
 
     pub fn process_slice(&mut self, slice: Slice, current_time: Duration) -> Result<(), ChannelError> {
         if !self.slices.contains_key(&slice.message_id) {
             let message_len = sliced_message_memory(slice.num_slices);
-            if self.memory_usage_bytes + message_len > self.max_memory_usage_bytes {
+            let memory_usage_bytes = self.memory_usage_bytes.saturating_add(message_len);
+            if memory_usage_bytes > self.max_memory_usage_bytes {
                 log::warn!(
                     "dropped unreliable slice message received because channel {} is memory limited",
                     self.channel_id
@@ -174,7 +182,7 @@ impl ReceiveChannelUnreliable {
                 return Ok(());
             }
 
-            self.memory_usage_bytes += message_len;
+            self.memory_usage_bytes = memory_usage_bytes;
         }
 
         let slice_constructor = self
@@ -185,9 +193,8 @@ impl ReceiveChannelUnreliable {
         if let Some(message) = slice_constructor.process_slice(slice.slice_index, slice.num_slices, &slice.payload)? {
             self.slices.remove(&slice.message_id);
             self.slices_last_received.remove(&slice.message_id);
-            self.memory_usage_bytes -= sliced_message_memory(slice.num_slices);
-            self.memory_usage_bytes += message.len() + MESSAGE_OVERHEAD_BYTES;
-            self.messages.push_back(message);
+            self.memory_usage_bytes = self.memory_usage_bytes.saturating_sub(sliced_message_memory(slice.num_slices));
+            self.process_message(message);
         } else {
             self.slices_last_received.insert(slice.message_id, current_time);
         }
@@ -199,7 +206,7 @@ impl ReceiveChannelUnreliable {
         let mut lost_messages: Vec<u64> = Vec::new();
         for (&message_id, last_received) in self.slices_last_received.iter() {
             const DISCARD_AFTER: Duration = Duration::from_secs(3);
-            if current_time - *last_received >= DISCARD_AFTER {
+            if current_time.saturating_sub(*last_received) >= DISCARD_AFTER {
                 lost_messages.push(message_id);
             } else {
                 // If the current message is not discard, the next ones will not be discarded
@@ -210,14 +217,17 @@ impl ReceiveChannelUnreliable {
 
         for message_id in lost_messages.iter() {
             self.slices_last_received.remove(message_id);
-            let slice = self.slices.remove(message_id).expect("discarded slice should exist");
-            self.memory_usage_bytes -= sliced_message_memory(slice.num_slices);
+            if let Some(slice) = self.slices.remove(message_id) {
+                self.memory_usage_bytes = self.memory_usage_bytes.saturating_sub(sliced_message_memory(slice.num_slices));
+            }
         }
     }
 
     pub fn receive_message(&mut self) -> Option<Bytes> {
         if let Some(message) = self.messages.pop_front() {
-            self.memory_usage_bytes -= message.len() + MESSAGE_OVERHEAD_BYTES;
+            self.memory_usage_bytes = self
+                .memory_usage_bytes
+                .saturating_sub(message.len().saturating_add(MESSAGE_OVERHEAD_BYTES));
             return Some(message);
         };
 

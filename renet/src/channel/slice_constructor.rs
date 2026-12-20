@@ -1,3 +1,10 @@
+#![deny(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
+
 use bytes::Bytes;
 
 use crate::{error::ChannelError, packet::SLICE_SIZE};
@@ -18,10 +25,15 @@ impl SliceConstructor {
             num_slices,
             num_received_slices: 0,
             received: vec![false; num_slices],
-            sliced_data: vec![0; num_slices * SLICE_SIZE],
+            sliced_data: vec![0; num_slices.saturating_mul(SLICE_SIZE)],
         }
     }
 
+    #[allow(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "`slice_index` is checked to be below `num_slices`, which `received` and `sliced_data` were sized for"
+    )]
     pub fn process_slice(&mut self, slice_index: usize, num_slices: usize, bytes: &[u8]) -> Result<Option<Bytes>, ChannelError> {
         if num_slices != self.num_slices {
             log::error!(

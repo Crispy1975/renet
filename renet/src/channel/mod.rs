@@ -14,7 +14,7 @@ const MESSAGE_OVERHEAD_BYTES: usize = 128;
 
 // Memory counted for a message while its slices are being received
 fn sliced_message_memory(num_slices: usize) -> usize {
-    num_slices * SLICE_SIZE + MESSAGE_OVERHEAD_BYTES
+    num_slices.saturating_mul(SLICE_SIZE).saturating_add(MESSAGE_OVERHEAD_BYTES)
 }
 
 /// Delivery guarantee of a channel

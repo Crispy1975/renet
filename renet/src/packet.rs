@@ -1,3 +1,10 @@
+#![deny(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::unwrap_used,
+    clippy::expect_used
+)]
+
 use bytes::Bytes;
 use std::{fmt, ops::Range};
 
@@ -92,6 +99,11 @@ impl Packet {
         }
     }
 
+    #[allow(
+        clippy::arithmetic_side_effects,
+        clippy::unwrap_used,
+        reason = "writing only shrinks `b`, and the ack ranges we send are never empty, in ascending order and apart"
+    )]
     pub fn to_bytes(&self, b: &mut octets::OctetsMut) -> Result<usize, SerializationError> {
         let before = b.cap();
 
@@ -310,34 +322,27 @@ impl Packet {
                 let first_range_size = b.get_varint()?;
                 let num_remaining_ranges = b.get_varint()?;
 
-                if first_range_end < first_range_size {
-                    return Err(SerializationError::InvalidAckRange);
-                }
-
                 let mut ack_ranges: Vec<Range<u64>> = Vec::with_capacity(32);
 
-                let first_range_start = first_range_end - first_range_size;
-                ack_ranges.push(first_range_start..first_range_end + 1);
+                let first_range_start = first_range_end
+                    .checked_sub(first_range_size)
+                    .ok_or(SerializationError::InvalidAckRange)?;
+                ack_ranges.push(first_range_start..first_range_end.saturating_add(1));
 
                 let mut previous_range_start = first_range_start;
                 for _ in 0..num_remaining_ranges {
                     // Get the gap between the previous range and the current one
                     let gap = b.get_varint()?;
 
-                    if previous_range_start < 2 + gap {
-                        return Err(SerializationError::InvalidAckRange);
-                    }
-
                     // Get the end of the current range using the start of the previous one and the gap
-                    let range_end = (previous_range_start - gap) - 2;
+                    let range_end = previous_range_start
+                        .checked_sub(gap)
+                        .and_then(|end| end.checked_sub(2))
+                        .ok_or(SerializationError::InvalidAckRange)?;
                     let range_size = b.get_varint()?;
 
-                    if range_end < range_size {
-                        return Err(SerializationError::InvalidAckRange);
-                    }
-
-                    let range_start = range_end - range_size;
-                    ack_ranges.push(range_start..range_end + 1);
+                    let range_start = range_end.checked_sub(range_size).ok_or(SerializationError::InvalidAckRange)?;
+                    ack_ranges.push(range_start..range_end.saturating_add(1));
 
                     previous_range_start = range_start;
                 }
