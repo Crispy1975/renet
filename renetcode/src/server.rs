@@ -38,6 +38,7 @@ struct Connection {
     timeout_seconds: i32,
     sequence: u64,
     expire_timestamp: u64,
+    first_challenge_sequence: u64,
     replay_protection: ReplayProtection,
 }
 
@@ -358,6 +359,7 @@ impl NetcodeServer {
             timeout_seconds: connect_token.timeout_seconds,
             expire_timestamp,
             user_data: connect_token.user_data,
+            first_challenge_sequence: self.challenge_sequence,
             replay_protection: ReplayProtection::new(),
         });
         pending.last_packet_received_time = self.current_time;
@@ -491,6 +493,15 @@ impl NetcodeServer {
                             "Ignored connection response for Client {}, challenge token is for Client {}.",
                             pending.client_id,
                             challenge_token.client_id
+                        );
+                        return Ok(ServerResult::None);
+                    }
+
+                    // A response replayed from an earlier connection answers a challenge sent before this one
+                    if token_sequence < pending.first_challenge_sequence {
+                        log::debug!(
+                            "Ignored connection response for Client {}, challenge token is from an earlier connection.",
+                            pending.client_id
                         );
                         return Ok(ServerResult::None);
                     }
@@ -1003,6 +1014,20 @@ mod tests {
         server.update(Duration::from_secs(1));
         server.process_packet(client_addr, &mut vec![0; request.len()]);
         assert_eq!(server.pending_clients[&client_addr].last_packet_received_time, Duration::ZERO);
+    }
+
+    #[test]
+    fn replayed_handshake_does_not_connect() {
+        let mut server = new_server();
+        let client_addr: SocketAddr = CLIENT_ADDR.parse().unwrap();
+        let mut handshake = connect_client(&mut server, Duration::ZERO);
+        server.disconnect(CLIENT_ID);
+
+        let result = server.process_packet(client_addr, &mut handshake.request);
+        assert!(matches!(result, ServerResult::PacketToSend { .. }));
+        let result = server.process_packet(client_addr, &mut handshake.response);
+        assert_eq!(result, ServerResult::None);
+        assert!(!server.is_client_connected(CLIENT_ID));
     }
 
     #[test]
