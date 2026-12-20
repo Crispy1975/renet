@@ -508,6 +508,27 @@ mod tests {
     }
 
     #[test]
+    fn client_times_out_only_after_its_timeout() {
+        let connect_token = connect_token(vec!["127.0.0.1:8080".parse().unwrap()]);
+        let timeout = Duration::from_secs(connect_token.timeout_seconds as u64);
+        let mut client = NetcodeClient::new(Duration::ZERO, ClientAuthentication::Secure { connect_token }).unwrap();
+        client.update(timeout);
+        assert!(!client.is_disconnected());
+
+        client.update(Duration::from_nanos(1));
+        assert_eq!(client.disconnect_reason(), Some(DisconnectReason::ConnectionRequestTimedOut));
+    }
+
+    #[test]
+    fn client_sends_once_per_send_rate() {
+        let connect_token = connect_token(vec!["127.0.0.1:8080".parse().unwrap()]);
+        let mut client = NetcodeClient::new(Duration::ZERO, ClientAuthentication::Secure { connect_token }).unwrap();
+        assert!(client.update(Duration::ZERO).is_some());
+        assert!(client.update(Duration::ZERO).is_none());
+        assert!(client.update(NETCODE_SEND_RATE).is_some());
+    }
+
+    #[test]
     fn random_packets() {
         let connect_token = connect_token(vec!["127.0.0.1:8080".parse().unwrap()]);
         let protocol_id = connect_token.protocol_id;

@@ -720,6 +720,23 @@ mod tests {
     }
 
     #[test]
+    fn messages_that_fill_the_channel_exactly_are_received() {
+        for ordered in [true, false] {
+            let mut recv = ReceiveChannelReliable::new(sliced_message_memory(2), ordered);
+            for slice_index in 0..2 {
+                let slice = Slice {
+                    message_id: 0,
+                    slice_index,
+                    num_slices: 2,
+                    payload: vec![0; SLICE_SIZE].into(),
+                };
+                recv.process_slice(slice).unwrap();
+            }
+            assert!(recv.receive_message().is_some());
+        }
+    }
+
+    #[test]
     fn received_messages_free_all_their_memory() {
         let mut recv = ReceiveChannelReliable::new(10_000, true);
         for message_id in 0..100 {

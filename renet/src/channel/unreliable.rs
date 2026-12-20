@@ -446,6 +446,21 @@ mod tests {
     }
 
     #[test]
+    fn messages_that_fill_the_channel_exactly_are_received() {
+        let mut recv = ReceiveChannelUnreliable::new(0, sliced_message_memory(2));
+        let slice = |slice_index| Slice {
+            message_id: 0,
+            slice_index,
+            num_slices: 2,
+            payload: vec![0; SLICE_SIZE].into(),
+        };
+        recv.process_slice(slice(0), Duration::ZERO).unwrap();
+        assert_eq!(recv.memory_usage_bytes, recv.max_memory_usage_bytes);
+        recv.process_slice(slice(1), Duration::ZERO).unwrap();
+        assert!(recv.receive_message().is_some());
+    }
+
+    #[test]
     fn received_and_discarded_messages_free_all_their_memory() {
         let mut recv = ReceiveChannelUnreliable::new(0, 10_000);
         for message_id in 0..100 {

@@ -1010,6 +1010,57 @@ mod tests {
     }
 
     #[test]
+    fn client_disconnect_packet_disconnects_it() {
+        let mut server = new_server();
+        let client_addr: SocketAddr = CLIENT_ADDR.parse().unwrap();
+        let Handshake { client_key, .. } = connect_client(&mut server, Duration::ZERO);
+        let mut buffer = [0u8; NETCODE_MAX_PACKET_BYTES];
+        let len = Packet::Disconnect
+            .encode(&mut buffer, TEST_PROTOCOL_ID, Some((1, &client_key)))
+            .unwrap();
+        let disconnected = ServerResult::ClientDisconnected {
+            client_id: CLIENT_ID,
+            addr: client_addr,
+            payload: None,
+        };
+        assert_eq!(server.process_packet(client_addr, &mut buffer[..len]), disconnected);
+        assert!(!server.is_client_connected(CLIENT_ID));
+    }
+
+    #[test]
+    fn time_since_last_received_packet_counts_from_its_last_packet() {
+        let mut server = new_server();
+        connect_client(&mut server, Duration::ZERO);
+        server.update(Duration::from_secs(2));
+        assert_eq!(server.time_since_last_received_packet(CLIENT_ID), Some(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn client_times_out_only_after_its_timeout() {
+        let mut server = new_server();
+        connect_client(&mut server, Duration::ZERO);
+        server.update(Duration::from_secs(TIMEOUT_SECONDS as u64));
+        assert!(!matches!(server.update_client(CLIENT_ID), ServerResult::ClientDisconnected { .. }));
+
+        server.update(Duration::from_nanos(1));
+        assert!(matches!(server.update_client(CLIENT_ID), ServerResult::ClientDisconnected { .. }));
+    }
+
+    #[test]
+    fn connect_token_with_zero_timeout_never_times_out() {
+        let mut server = new_server();
+        let mut client = test_client(&server, 1, 0);
+        send_next_packet(&mut server, &mut client);
+        send_next_packet(&mut server, &mut client);
+        let long_silence = Duration::from_secs(20);
+
+        server.update(long_silence);
+        assert!(!matches!(server.update_client(1), ServerResult::ClientDisconnected { .. }));
+        client.client.update(long_silence);
+        assert!(client.client.is_connected());
+    }
+
+    #[test]
     fn connect_token_connects_once() {
         let mut server = new_server();
         let handshake = connect_client(&mut server, Duration::ZERO);
@@ -1057,13 +1108,13 @@ mod tests {
         })
     }
 
-    fn test_client(server: &NetcodeServer, client_id: u16) -> TestClient {
+    fn test_client(server: &NetcodeServer, client_id: u16, timeout_seconds: i32) -> TestClient {
         let connect_token = ConnectToken::generate(
             Duration::ZERO,
             TEST_PROTOCOL_ID,
             30,
             client_id.into(),
-            TIMEOUT_SECONDS,
+            timeout_seconds,
             server.addresses(),
             None,
             TEST_KEY,
@@ -1093,7 +1144,11 @@ mod tests {
     fn handshake_packets_use_sequences_no_connection_reaches() {
         let first_sequence_no_connection_reaches = 1 << 63;
         let mut server = one_seat_server();
-        let (mut first, mut second, mut third) = (test_client(&server, 1), test_client(&server, 2), test_client(&server, 3));
+        let (mut first, mut second, mut third) = (
+            test_client(&server, 1, TIMEOUT_SECONDS),
+            test_client(&server, 2, TIMEOUT_SECONDS),
+            test_client(&server, 3, TIMEOUT_SECONDS),
+        );
 
         let first_challenge = send_next_packet(&mut server, &mut first);
         let second_challenge = send_next_packet(&mut server, &mut second);
@@ -1120,7 +1175,7 @@ mod tests {
     #[test]
     fn replayed_handshake_of_a_denied_client_does_not_connect() {
         let mut server = one_seat_server();
-        let (mut seated, mut denied) = (test_client(&server, 1), test_client(&server, 2));
+        let (mut seated, mut denied) = (test_client(&server, 1, TIMEOUT_SECONDS), test_client(&server, 2, TIMEOUT_SECONDS));
         send_next_packet(&mut server, &mut denied);
         send_next_packet(&mut server, &mut seated);
         send_next_packet(&mut server, &mut seated);
