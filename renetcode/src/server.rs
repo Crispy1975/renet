@@ -470,7 +470,6 @@ impl NetcodeServer {
                 Some(&pending.receive_key),
                 Some(&mut pending.replay_protection),
             )?;
-            pending.last_packet_received_time = self.current_time;
             log::trace!("Received packet from pending client ({}): {:?}", addr, packet.packet_type());
             match packet {
                 Packet::ConnectionRequest {
@@ -528,6 +527,7 @@ impl NetcodeServer {
                         Some(client_index) => {
                             pending.state = ConnectionState::Connected;
                             pending.user_data = challenge_token.user_data;
+                            pending.last_packet_received_time = self.current_time;
                             pending.last_packet_send_time = self.current_time;
 
                             let packet = Packet::KeepAlive {
@@ -889,8 +889,14 @@ mod tests {
     const CLIENT_ID: u64 = 4;
     const TIMEOUT_SECONDS: i32 = 5;
 
-    // Connects a client, and returns its key and the response packet it connected with
-    fn connect_client(server: &mut NetcodeServer) -> ([u8; NETCODE_KEY_BYTES], Vec<u8>) {
+    struct Handshake {
+        client_key: [u8; NETCODE_KEY_BYTES],
+        request: Vec<u8>,
+        response: Vec<u8>,
+    }
+
+    // Connects a client that answers its challenge after `response_delay`, and returns the packets it sent
+    fn connect_client(server: &mut NetcodeServer, response_delay: Duration) -> Handshake {
         let connect_token = ConnectToken::generate(
             Duration::ZERO,
             TEST_PROTOCOL_ID,
@@ -907,17 +913,23 @@ mod tests {
         let mut client = NetcodeClient::new(Duration::ZERO, client_auth).unwrap();
         let client_addr: SocketAddr = CLIENT_ADDR.parse().unwrap();
         let (client_packet, _) = client.update(Duration::ZERO).unwrap();
+        let request = client_packet.to_vec();
         let ServerResult::PacketToSend { payload, .. } = server.process_packet(client_addr, client_packet) else {
             unreachable!();
         };
         client.process_packet(payload);
 
-        let (client_packet, _) = client.update(Duration::ZERO).unwrap();
+        server.update(response_delay);
+        let (client_packet, _) = client.update(response_delay).unwrap();
         let response = client_packet.to_vec();
         let mut buffer = response.clone();
         let result = server.process_packet(client_addr, &mut buffer);
         assert!(matches!(result, ServerResult::ClientConnected { .. }));
-        (client_key, response)
+        Handshake {
+            client_key,
+            request,
+            response,
+        }
     }
 
     #[test]
@@ -927,9 +939,13 @@ mod tests {
 
         for replay_response in [false, true] {
             let mut server = new_server();
-            let (_, response) = connect_client(&mut server);
+            let handshake = connect_client(&mut server, Duration::ZERO);
             // Neither a connection request nor a replayed response proves the client is still there
-            let packet = if replay_response { response } else { connection_request.clone() };
+            let packet = if replay_response {
+                handshake.response
+            } else {
+                connection_request.clone()
+            };
             for _ in 0..=TIMEOUT_SECONDS {
                 server.update(Duration::from_secs(1));
                 assert_eq!(server.process_packet(client_addr, &mut packet.clone()), ServerResult::None);
@@ -952,7 +968,7 @@ mod tests {
             Packet::Payload(&[]),
         ] {
             let mut server = new_server();
-            let (client_key, _) = connect_client(&mut server);
+            let Handshake { client_key, .. } = connect_client(&mut server, Duration::ZERO);
             for sequence in 0..=TIMEOUT_SECONDS as u64 {
                 server.update(Duration::from_secs(1));
                 let mut buffer = [0u8; NETCODE_MAX_PACKET_BYTES];
@@ -963,6 +979,30 @@ mod tests {
             let result = server.update_client(CLIENT_ID);
             assert!(!matches!(result, ServerResult::ClientDisconnected { .. }));
         }
+    }
+
+    #[test]
+    fn connection_response_starts_timeout() {
+        let mut server = new_server();
+        let before_timeout = Duration::from_secs(TIMEOUT_SECONDS as u64 - 1);
+        connect_client(&mut server, before_timeout);
+
+        server.update(before_timeout);
+        let result = server.update_client(CLIENT_ID);
+        assert!(!matches!(result, ServerResult::ClientDisconnected { .. }));
+    }
+
+    #[test]
+    fn unauthenticated_connection_request_does_not_refresh_pending_client() {
+        let mut server = new_server();
+        let client_addr: SocketAddr = CLIENT_ADDR.parse().unwrap();
+        let Handshake { mut request, .. } = connect_client(&mut new_server(), Duration::ZERO);
+        let result = server.process_packet(client_addr, &mut request);
+        assert!(matches!(result, ServerResult::PacketToSend { .. }));
+
+        server.update(Duration::from_secs(1));
+        server.process_packet(client_addr, &mut vec![0; request.len()]);
+        assert_eq!(server.pending_clients[&client_addr].last_packet_received_time, Duration::ZERO);
     }
 
     #[test]
