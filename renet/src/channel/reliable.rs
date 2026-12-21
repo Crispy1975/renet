@@ -654,6 +654,7 @@ mod tests {
         let mut send = SendChannelReliable::new(0, resend_time, 2 * MESSAGE_OVERHEAD_BYTES);
 
         send.send_message(Bytes::new()).unwrap();
+        assert!(send.can_send_message(0));
         send.send_message(Bytes::new()).unwrap();
         assert!(!send.can_send_message(0));
         assert_eq!(send.send_message(Bytes::new()), Err(ChannelError::ReliableChannelMaxMemoryReached));
@@ -672,6 +673,7 @@ mod tests {
         send.get_packets_to_send(&mut sequence, &mut available_bytes, Duration::ZERO);
         send.process_message_ack(0);
         send.process_slice_message_ack(1, 0);
+        assert_eq!(send.available_memory(), max_memory - (SLICE_SIZE + 1) - MESSAGE_OVERHEAD_BYTES);
         send.process_slice_message_ack(1, 1);
         assert_eq!(send.available_memory(), max_memory);
     }

@@ -380,10 +380,11 @@ mod tests {
         let mut available_bytes = u64::MAX;
         let mut send = SendChannelUnreliable::new(0, 2 * MESSAGE_OVERHEAD_BYTES);
 
-        for _ in 0..3 {
-            send.send_message(Bytes::new());
-        }
+        send.send_message(Bytes::new());
+        assert!(send.can_send_message(0));
+        send.send_message(Bytes::new());
         assert!(!send.can_send_message(0));
+        send.send_message(Bytes::new());
 
         let packets = send.get_packets_to_send(&mut sequence, &mut available_bytes);
         let [Packet::SmallUnreliable { messages, .. }] = packets.as_slice() else {
@@ -391,6 +392,18 @@ mod tests {
         };
         assert_eq!(messages.len(), 2);
         assert_eq!(send.available_memory(), 2 * MESSAGE_OVERHEAD_BYTES);
+    }
+
+    #[test]
+    fn sent_messages_free_their_memory() {
+        let mut sequence: u64 = 0;
+        let mut available_bytes = u64::MAX;
+        let max_memory: usize = 10000;
+        let mut send = SendChannelUnreliable::new(0, max_memory);
+
+        send.send_message(vec![0; 10].into());
+        send.get_packets_to_send(&mut sequence, &mut available_bytes);
+        assert_eq!(send.available_memory(), max_memory);
     }
 
     #[test]
