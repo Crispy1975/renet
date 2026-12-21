@@ -88,7 +88,7 @@ impl SendChannelReliable {
     }
 
     pub fn can_send_message(&self, size_bytes: usize) -> bool {
-        size_bytes + self.memory_usage_bytes <= self.max_memory_usage_bytes
+        size_bytes + MESSAGE_OVERHEAD_BYTES + self.memory_usage_bytes <= self.max_memory_usage_bytes
     }
 
     pub fn get_packets_to_send(&mut self, packet_sequence: &mut u64, available_bytes: &mut u64, current_time: Duration) -> Vec<Packet> {
@@ -202,11 +202,12 @@ impl SendChannelReliable {
     }
 
     pub fn send_message(&mut self, message: Bytes) -> Result<(), ChannelError> {
-        if self.memory_usage_bytes + message.len() > self.max_memory_usage_bytes {
+        let message_size = message.len() + MESSAGE_OVERHEAD_BYTES;
+        if self.memory_usage_bytes + message_size > self.max_memory_usage_bytes {
             return Err(ChannelError::ReliableChannelMaxMemoryReached);
         }
 
-        self.memory_usage_bytes += message.len();
+        self.memory_usage_bytes += message_size;
         let unacked_message = if message.len() > SLICE_SIZE {
             UnackedMessage::new_sliced(message)
         } else {
@@ -225,7 +226,7 @@ impl SendChannelReliable {
             let UnackedMessage::Small { message: payload, .. } = unacked_message else {
                 unreachable!("called ack on small message but found sliced");
             };
-            self.memory_usage_bytes -= payload.len();
+            self.memory_usage_bytes -= payload.len() + MESSAGE_OVERHEAD_BYTES;
         }
     }
 
@@ -253,7 +254,7 @@ impl SendChannelReliable {
         *num_acked_slices += 1;
 
         if *num_acked_slices == *num_slices {
-            self.memory_usage_bytes -= message.len();
+            self.memory_usage_bytes -= message.len() + MESSAGE_OVERHEAD_BYTES;
             self.unacked_messages.remove(&message_id);
         }
     }
@@ -594,7 +595,7 @@ mod tests {
         let current_time: Duration = Duration::ZERO;
         let resend_time = Duration::from_millis(100);
         let mut recv = ReceiveChannelReliable::new(99, true);
-        let mut send = SendChannelReliable::new(0, resend_time, 101);
+        let mut send = SendChannelReliable::new(0, resend_time, 101 + MESSAGE_OVERHEAD_BYTES);
 
         let message = vec![5; 100];
 
@@ -645,6 +646,34 @@ mod tests {
         // Message 0 is missing, so every message after it stays in the channel
         let result = (1..=max_memory as u64).try_for_each(|message_id| recv.process_message(Bytes::new(), message_id));
         assert_eq!(result, Err(ChannelError::ReliableChannelMaxMemoryReached));
+    }
+
+    #[test]
+    fn max_memory_empty_messages_sent() {
+        let resend_time = Duration::from_millis(100);
+        let mut send = SendChannelReliable::new(0, resend_time, 2 * MESSAGE_OVERHEAD_BYTES);
+
+        send.send_message(Bytes::new()).unwrap();
+        send.send_message(Bytes::new()).unwrap();
+        assert!(!send.can_send_message(0));
+        assert_eq!(send.send_message(Bytes::new()), Err(ChannelError::ReliableChannelMaxMemoryReached));
+    }
+
+    #[test]
+    fn acked_messages_free_their_memory() {
+        let mut sequence: u64 = 0;
+        let mut available_bytes = u64::MAX;
+        let resend_time = Duration::from_millis(100);
+        let max_memory: usize = 10000;
+        let mut send = SendChannelReliable::new(0, resend_time, max_memory);
+
+        send.send_message(Bytes::new()).unwrap();
+        send.send_message(vec![0; SLICE_SIZE + 1].into()).unwrap();
+        send.get_packets_to_send(&mut sequence, &mut available_bytes, Duration::ZERO);
+        send.process_message_ack(0);
+        send.process_slice_message_ack(1, 0);
+        send.process_slice_message_ack(1, 1);
+        assert_eq!(send.available_memory(), max_memory);
     }
 
     #[test]

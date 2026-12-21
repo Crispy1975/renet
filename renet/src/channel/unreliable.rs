@@ -42,7 +42,7 @@ impl SendChannelUnreliable {
     }
 
     pub fn can_send_message(&self, size_bytes: usize) -> bool {
-        size_bytes + self.memory_usage_bytes <= self.max_memory_usage_bytes
+        size_bytes + MESSAGE_OVERHEAD_BYTES + self.memory_usage_bytes <= self.max_memory_usage_bytes
     }
 
     pub fn available_memory(&self) -> usize {
@@ -55,7 +55,7 @@ impl SendChannelUnreliable {
         let mut small_messages_bytes = 0;
 
         while let Some(message) = self.unreliable_messages.pop_front() {
-            self.memory_usage_bytes -= message.len();
+            self.memory_usage_bytes -= message.len() + MESSAGE_OVERHEAD_BYTES;
             if *available_bytes < message.len() as u64 {
                 // Drop message, no available bytes to send
                 continue;
@@ -117,7 +117,8 @@ impl SendChannelUnreliable {
     }
 
     pub fn send_message(&mut self, message: Bytes) {
-        if self.memory_usage_bytes + message.len() > self.max_memory_usage_bytes {
+        let message_size = message.len() + MESSAGE_OVERHEAD_BYTES;
+        if self.memory_usage_bytes + message_size > self.max_memory_usage_bytes {
             log::warn!(
                 "dropped unreliable message sent because channel {} is memory limited",
                 self.channel_id
@@ -132,7 +133,7 @@ impl SendChannelUnreliable {
                 Consider breaking your message into smaller ones or using a reliable channel");
         }
 
-        self.memory_usage_bytes += message.len();
+        self.memory_usage_bytes += message_size;
         self.unreliable_messages.push_back(message);
     }
 }
@@ -371,6 +372,25 @@ mod tests {
 
         let received = std::iter::from_fn(|| recv.receive_message()).count();
         assert!(received < max_memory);
+    }
+
+    #[test]
+    fn max_memory_empty_messages_sent() {
+        let mut sequence: u64 = 0;
+        let mut available_bytes = u64::MAX;
+        let mut send = SendChannelUnreliable::new(0, 2 * MESSAGE_OVERHEAD_BYTES);
+
+        for _ in 0..3 {
+            send.send_message(Bytes::new());
+        }
+        assert!(!send.can_send_message(0));
+
+        let packets = send.get_packets_to_send(&mut sequence, &mut available_bytes);
+        let [Packet::SmallUnreliable { messages, .. }] = packets.as_slice() else {
+            unreachable!();
+        };
+        assert_eq!(messages.len(), 2);
+        assert_eq!(send.available_memory(), 2 * MESSAGE_OVERHEAD_BYTES);
     }
 
     #[test]
