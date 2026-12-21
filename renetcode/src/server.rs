@@ -65,6 +65,7 @@ pub struct NetcodeServer {
     challenge_key: [u8; NETCODE_KEY_BYTES],
     public_addresses: Vec<SocketAddr>,
     current_time: Duration,
+    min_expire_timestamp: u64,
     global_sequence: u64,
     secure: bool,
     out: [u8; NETCODE_MAX_PACKET_BYTES],
@@ -119,6 +120,9 @@ pub struct ServerConfig {
     pub public_addresses: Vec<SocketAddr>,
     /// Authentication configuration for the server
     pub authentication: ServerAuthentication,
+    /// Connect tokens expiring before this timestamp, in seconds since the Unix epoch, are ignored,
+    /// so a restarted server can refuse those made before it started (0 accepts all)
+    pub min_expire_timestamp: u64,
 }
 
 impl NetcodeServer {
@@ -154,6 +158,7 @@ impl NetcodeServer {
             challenge_key,
             public_addresses: config.public_addresses,
             current_time: config.current_time,
+            min_expire_timestamp: config.min_expire_timestamp,
             secure,
             out: [0u8; NETCODE_MAX_PACKET_BYTES],
         }
@@ -167,6 +172,7 @@ impl NetcodeServer {
             protocol_id: 0,
             public_addresses: vec![SocketAddr::from(([127, 0, 0, 1], 0))],
             authentication: ServerAuthentication::Unsecure,
+            min_expire_timestamp: 0,
         };
         Self::new(config)
     }
@@ -251,7 +257,7 @@ impl NetcodeServer {
             return Err(NetcodeError::InvalidProtocolID);
         }
 
-        if self.current_time.as_secs() >= expire_timestamp {
+        if self.current_time.as_secs() >= expire_timestamp || expire_timestamp < self.min_expire_timestamp {
             return Err(NetcodeError::Expired);
         }
 
@@ -792,6 +798,7 @@ mod tests {
             protocol_id: TEST_PROTOCOL_ID,
             public_addresses: vec!["127.0.0.1:5000".parse().unwrap()],
             authentication: ServerAuthentication::Secure { private_key: *TEST_KEY },
+            min_expire_timestamp: 0,
         };
         NetcodeServer::new(config)
     }
@@ -1093,6 +1100,20 @@ mod tests {
     }
 
     #[test]
+    fn connect_token_expiring_before_min_expire_timestamp_is_ignored_and_one_expiring_at_it_is_challenged() {
+        let token_expire_timestamp = 30;
+        let mut server = one_seat_server_ignoring_tokens_expiring_before(token_expire_timestamp + 1);
+        let mut client = test_client(&server, 1, TIMEOUT_SECONDS);
+        let (request, _) = client.client.update(Duration::ZERO).unwrap();
+        assert_eq!(server.process_packet(client.addr, request), ServerResult::None);
+        assert!(server.connect_token_entries.iter().all(Option::is_none));
+
+        let mut server = one_seat_server_ignoring_tokens_expiring_before(token_expire_timestamp);
+        let mut client = test_client(&server, 1, TIMEOUT_SECONDS);
+        assert!(matches!(send_next_packet(&mut server, &mut client), (PacketType::Challenge, _)));
+    }
+
+    #[test]
     fn connect_token_history_frees_only_expired_tokens() {
         let mut server = new_server();
         let expire_seconds = 10;
@@ -1119,12 +1140,17 @@ mod tests {
     }
 
     fn one_seat_server() -> NetcodeServer {
+        one_seat_server_ignoring_tokens_expiring_before(0)
+    }
+
+    fn one_seat_server_ignoring_tokens_expiring_before(min_expire_timestamp: u64) -> NetcodeServer {
         NetcodeServer::new(ServerConfig {
             current_time: Duration::ZERO,
             max_clients: 1,
             protocol_id: TEST_PROTOCOL_ID,
             public_addresses: vec!["127.0.0.1:5000".parse().unwrap()],
             authentication: ServerAuthentication::Secure { private_key: *TEST_KEY },
+            min_expire_timestamp,
         })
     }
 

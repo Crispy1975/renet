@@ -34,6 +34,7 @@ impl ChatServer {
             protocol_id: PROTOCOL_ID,
             public_addresses: vec![socket.local_addr().unwrap()],
             authentication: ServerAuthentication::Unsecure,
+            min_expire_timestamp: 0,
         };
 
         let transport = NetcodeServerTransport::new(server_config, socket).unwrap();
