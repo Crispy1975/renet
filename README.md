@@ -66,8 +66,7 @@ let server_config = ServerConfig {
     max_clients: 64,
     protocol_id: 0,
     public_addresses: vec![SERVER_ADDR],
-    authentication: ServerAuthentication::Unsecure,
-    min_expire_timestamp: 0,
+    authentication: ServerAuthentication::Unsecure
 };
 let mut transport = NetcodeServerTransport::new(server_config, socket).unwrap();
 

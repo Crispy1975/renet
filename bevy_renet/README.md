@@ -32,8 +32,7 @@ fn main() {
         max_clients: 64,
         protocol_id: 0,
         public_addresses: vec![server_addr],
-        authentication: ServerAuthentication::Unsecure,
-        min_expire_timestamp: 0,
+        authentication: ServerAuthentication::Unsecure
     };
     let transport = NetcodeServerTransport::new(server_config, socket).unwrap();
     app.insert_resource(transport);

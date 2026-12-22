@@ -72,7 +72,6 @@ fn server(public_addr: SocketAddr) {
         protocol_id: PROTOCOL_ID,
         public_addresses: vec![public_addr],
         authentication: ServerAuthentication::Unsecure,
-        min_expire_timestamp: 0,
     };
     let socket: UdpSocket = UdpSocket::bind(public_addr).unwrap();
 

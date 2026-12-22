@@ -126,7 +126,6 @@ fn server(addr: SocketAddr, private_key: [u8; NETCODE_KEY_BYTES]) {
         protocol_id: PROTOCOL_ID,
         public_addresses: vec![addr],
         authentication: ServerAuthentication::Secure { private_key },
-        min_expire_timestamp: 0,
     };
     let mut server: NetcodeServer = NetcodeServer::new(config);
     let udp_socket = UdpSocket::bind(addr).unwrap();

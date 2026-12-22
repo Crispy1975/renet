@@ -74,7 +74,6 @@ fn new_renet_server() -> (RenetServer, NetcodeServerTransport) {
         protocol_id: PROTOCOL_ID,
         public_addresses: vec![public_addr],
         authentication: ServerAuthentication::Unsecure,
-        min_expire_timestamp: 0,
     };
 
     let transport = NetcodeServerTransport::new(server_config, socket).unwrap();
