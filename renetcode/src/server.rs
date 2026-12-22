@@ -289,6 +289,18 @@ impl NetcodeServer {
             return Ok(ServerResult::None);
         }
 
+        let connect_token_entry = ConnectTokenEntry {
+            client_to_server_key: connect_token.client_to_server_key,
+            address: addr,
+            expire_timestamp,
+            connected: false,
+        };
+
+        if !self.find_or_add_connect_token_entry(connect_token_entry) {
+            log::warn!("Connection request denied: unable to add connect token entry");
+            return Ok(ServerResult::None);
+        }
+
         if self.clients.iter().flatten().count() >= self.max_clients {
             self.pending_clients.remove(&addr);
             let packet = Packet::ConnectionDenied;
@@ -302,18 +314,6 @@ impl NetcodeServer {
                 addr,
                 payload: &mut self.out[..len],
             });
-        }
-
-        let connect_token_entry = ConnectTokenEntry {
-            client_to_server_key: connect_token.client_to_server_key,
-            address: addr,
-            expire_timestamp,
-            connected: false,
-        };
-
-        if !self.find_or_add_connect_token_entry(connect_token_entry) {
-            log::warn!("Connection request denied: unable to add connect token entry");
-            return Ok(ServerResult::None);
         }
 
         self.challenge_sequence += 1;
@@ -1070,26 +1070,6 @@ mod tests {
             let mut request = handshake.request.clone();
             assert_eq!(server.process_packet(addr.parse().unwrap(), &mut request), ServerResult::None);
         }
-    }
-
-    #[test]
-    fn connect_token_denied_while_full_connects_from_another_address() {
-        let mut server = one_seat_server();
-        let (mut seated, mut denied) = (test_client(&server, 1, TIMEOUT_SECONDS), test_client(&server, 2, TIMEOUT_SECONDS));
-        send_next_packet(&mut server, &mut seated);
-        send_next_packet(&mut server, &mut seated);
-        assert!(matches!(
-            send_next_packet(&mut server, &mut denied),
-            (PacketType::ConnectionDenied, _)
-        ));
-        server.disconnect(1);
-
-        let mut request = denied.sent[0].clone();
-        let ServerResult::PacketToSend { payload, .. } = server.process_packet("127.0.0.1:3001".parse().unwrap(), &mut request) else {
-            panic!("no answer");
-        };
-        let (_, packet) = Packet::decode(payload, TEST_PROTOCOL_ID, Some(&denied.server_to_client_key), None).unwrap();
-        assert!(matches!(packet.packet_type(), PacketType::Challenge));
     }
 
     #[test]
