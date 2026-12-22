@@ -1098,7 +1098,7 @@ mod tests {
         sent: Vec<Vec<u8>>,
     }
 
-    fn one_seat_server() -> NetcodeServer {
+    fn one_client_server() -> NetcodeServer {
         NetcodeServer::new(ServerConfig {
             current_time: Duration::ZERO,
             max_clients: 1,
@@ -1143,7 +1143,7 @@ mod tests {
     #[test]
     fn handshake_packets_use_sequences_no_connection_reaches() {
         let first_sequence_no_connection_reaches = 1 << 63;
-        let mut server = one_seat_server();
+        let mut server = one_client_server();
         let (mut first, mut second, mut third) = (
             test_client(&server, 1, TIMEOUT_SECONDS),
             test_client(&server, 2, TIMEOUT_SECONDS),
@@ -1174,11 +1174,11 @@ mod tests {
 
     #[test]
     fn replayed_handshake_of_a_denied_client_does_not_connect() {
-        let mut server = one_seat_server();
-        let (mut seated, mut denied) = (test_client(&server, 1, TIMEOUT_SECONDS), test_client(&server, 2, TIMEOUT_SECONDS));
+        let mut server = one_client_server();
+        let (mut connected, mut denied) = (test_client(&server, 1, TIMEOUT_SECONDS), test_client(&server, 2, TIMEOUT_SECONDS));
         send_next_packet(&mut server, &mut denied);
-        send_next_packet(&mut server, &mut seated);
-        send_next_packet(&mut server, &mut seated);
+        send_next_packet(&mut server, &mut connected);
+        send_next_packet(&mut server, &mut connected);
         assert!(matches!(
             send_next_packet(&mut server, &mut denied),
             (PacketType::ConnectionDenied, _)
